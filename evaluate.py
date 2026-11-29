@@ -18,6 +18,7 @@ Usage:
     python evaluate.py --stride 32                            # overlapping windows: more context per token
     python evaluate.py --by-context                           # loss by how many tokens of context it had
     python evaluate.py --by-context chars ckpt.pt bpe/ckpt.pt # ... counted in characters, side by side
+    python evaluate.py --window 32 --stride 1 a.pt b.pt       # the same 32 tokens of context for both
 """
 
 import argparse
@@ -29,6 +30,20 @@ from torch.nn import functional as F
 from data import DEFAULT_PATH, load_dataset, pick_device, split_text
 from model import GPT, GPTConfig
 from tokenizer import CharTokenizer, load_tokenizer
+
+
+def check_window(window: int | None, block_size: int) -> int:
+    """How many tokens the model may look at per prediction: block_size unless window is smaller.
+
+    A model can read any window up to the block_size it was trained with (the position table
+    has block_size rows), so window caps every evaluation function's T. Scoring two checkpoints
+    with the same window and stride gives every target the same context in both, which is how
+    models trained with different block sizes can be compared fairly.
+    """
+    window = block_size if window is None else window
+    if not 1 <= window <= block_size:
+        raise ValueError(f"window must be between 1 and the model's block_size ({block_size}), got {window}")
+    return window
 
 
 def check_stride(stride: int | None, T: int) -> int:
@@ -55,7 +70,8 @@ def score_windows(N: int, T: int, stride: int) -> list[tuple[int, int, int]]:
 
 
 @torch.no_grad()
-def total_nll(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_size: int = 64) -> tuple[float, int]:
+def total_nll(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_size: int = 64,
+              window: int | None = None) -> tuple[float, int]:
     """Sum of -log p(token) in nats over ids[1:], each token predicted from the ones before it.
 
     The model only sees block_size tokens at a time, so the sequence is cut into windows
@@ -65,10 +81,12 @@ def total_nll(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_si
     conditions as training, where a token's context is anywhere from 1 to block_size tokens.
     A smaller stride gives every token after the first window at least block_size - stride
     tokens of context, which lowers the loss but costs block_size / stride times more compute.
+    window (default block_size) shrinks the windows to that many tokens, as if the model had
+    been given a shorter context; stride is then measured against window instead.
 
     Returns (total nats, number of tokens scored).
     """
-    T = model.config.block_size
+    T = check_window(window, model.config.block_size)
     stride = check_stride(stride, T)
     N = len(ids)
     device = next(model.parameters()).device
@@ -96,10 +114,11 @@ def total_nll(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_si
     return nll, count
 
 
-def evaluate_text(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64) -> dict:
+def evaluate_text(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                  window: int | None = None) -> dict:
     """Score text with model and return loss per token and bits per character."""
     ids = torch.tensor(tok.encode(text), dtype=torch.long)
-    nll, n_tokens = total_nll(model, ids, stride, batch_size)
+    nll, n_tokens = total_nll(model, ids, stride, batch_size, window)
     # The first token is never predicted (nothing comes before it), so its characters don't count.
     n_chars = len(text) - len(tok.decode(ids[:1].tolist()))
     return {
@@ -113,8 +132,8 @@ def evaluate_text(model: GPT, tok, text: str, stride: int | None = None, batch_s
 
 
 @torch.no_grad()
-def per_target_nll(model: GPT, ids: torch.Tensor, stride: int | None = None,
-                   batch_size: int = 64) -> tuple[torch.Tensor, torch.Tensor]:
+def per_target_nll(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_size: int = 64,
+                   window: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """-log p of every target, with how many tokens of context it was predicted from.
 
     Runs exactly the same windows as total_nll. Inside a window that starts at `begin`, the
@@ -122,7 +141,7 @@ def per_target_nll(model: GPT, ids: torch.Tensor, stride: int | None = None,
     it had p+1 tokens of context. Returns two (N-1,) tensors indexed by target: entry j-1 is
     the nats for ids[j] and the number of tokens before it that the model could see.
     """
-    T = model.config.block_size
+    T = check_window(window, model.config.block_size)
     stride = check_stride(stride, T)
     N = len(ids)
     device = next(model.parameters()).device
@@ -152,15 +171,16 @@ def per_target_nll(model: GPT, ids: torch.Tensor, stride: int | None = None,
     return nll, context
 
 
-def nll_by_context(model: GPT, ids: torch.Tensor, stride: int | None = None,
-                   batch_size: int = 64) -> tuple[torch.Tensor, torch.Tensor]:
+def nll_by_context(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_size: int = 64,
+                   window: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """total_nll split up by how many tokens of context each prediction had.
 
-    Returns two (block_size,) tensors: entry c-1 holds the summed nats and the number of
-    targets that were predicted from c tokens of context. Their sums are total_nll.
+    Returns two (T,) tensors, where T is the window (block_size by default): entry c-1 holds
+    the summed nats and the number of targets that were predicted from c tokens of context.
+    Their sums are total_nll.
     """
-    T = model.config.block_size
-    nll, context = per_target_nll(model, ids, stride, batch_size)
+    T = check_window(window, model.config.block_size)
+    nll, context = per_target_nll(model, ids, stride, batch_size, window)
     sums = torch.zeros(T, dtype=torch.float64).index_add_(0, context - 1, nll)       # (T,)
     count = torch.bincount(context - 1, minlength=T)                                   # (T,)
     return sums, count
@@ -191,7 +211,8 @@ def context_buckets(T: int) -> list[tuple[int, int]]:
     return buckets
 
 
-def loss_by_context(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64) -> list[dict]:
+def loss_by_context(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                    window: int | None = None) -> list[dict]:
     """Score text and report the loss for each bucket of context lengths (see context_buckets).
 
     Each row has the context range in tokens, the number of targets in it, their share of all
@@ -199,10 +220,10 @@ def loss_by_context(model: GPT, tok, text: str, stride: int | None = None, batch
     token is a character, so bits per token is bits per character.
     """
     ids = torch.tensor(tok.encode(text), dtype=torch.long)
-    nll, count = nll_by_context(model, ids, stride, batch_size)
+    nll, count = nll_by_context(model, ids, stride, batch_size, window)
     total = count.sum().item()
     rows = []
-    for lo, hi in context_buckets(model.config.block_size):
+    for lo, hi in context_buckets(len(count)):
         n = count[lo - 1 : hi].sum().item()
         if n == 0:
             continue  # with a small stride, short contexts only happen in the first window
@@ -212,8 +233,8 @@ def loss_by_context(model: GPT, tok, text: str, stride: int | None = None, batch
     return rows
 
 
-def loss_by_char_context(model: GPT, tok, text: str, stride: int | None = None,
-                         batch_size: int = 64) -> list[dict]:
+def loss_by_char_context(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                         window: int | None = None) -> list[dict]:
     """Like loss_by_context, but measures context in characters and loss in bits per character.
 
     A BPE model's 64-token window holds about twice as many characters as the character
@@ -225,7 +246,7 @@ def loss_by_char_context(model: GPT, tok, text: str, stride: int | None = None,
     evaluate_text's bits per character.
     """
     ids = torch.tensor(tok.encode(text), dtype=torch.long)
-    nll, context = per_target_nll(model, ids, stride, batch_size)  # (N-1,), (N-1,)
+    nll, context = per_target_nll(model, ids, stride, batch_size, window)  # (N-1,), (N-1,)
     chars = token_char_counts(tok, ids)                              # (N,) characters per token
     cum = torch.cat([torch.zeros(1, dtype=torch.long), chars.cumsum(0)])  # (N+1,) chars before each id
     j = torch.arange(1, len(ids))                                     # (N-1,) id index of each target
@@ -261,7 +282,10 @@ def main():
     p = argparse.ArgumentParser(description="Bits per character on the full validation split.")
     p.add_argument("ckpts", nargs="*", default=["checkpoints/ckpt.pt"], help="checkpoint files to compare")
     p.add_argument("--data", default=DEFAULT_PATH, help="the text the checkpoints were trained on")
-    p.add_argument("--stride", type=int, default=None, help="window step in tokens (default: block_size)")
+    p.add_argument("--stride", type=int, default=None, help="window step in tokens (default: the window)")
+    p.add_argument("--window", type=int, default=None,
+                   help="tokens of context each prediction may use (default: each checkpoint's block_size); "
+                        "give checkpoints trained with different block sizes the same window to compare them fairly")
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--device", default="auto")
     p.add_argument("--by-context", nargs="?", const="tokens", choices=["tokens", "chars"], default=None,
@@ -276,13 +300,19 @@ def main():
     rows, breakdowns = [], []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
-        r = evaluate_text(model, tok, val_text, args.stride, args.batch_size)
+        try:
+            window = check_window(args.window, model.config.block_size)
+            check_stride(args.stride, window)
+        except ValueError as e:
+            p.error(f"{path}: {e}")
+        r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window)
         if args.by_context == "tokens":
-            breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size)))
+            breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
         elif args.by_context == "chars":
-            breakdowns.append((path, tok, loss_by_char_context(model, tok, val_text, args.stride, args.batch_size)))
+            breakdowns.append((path, tok, loss_by_char_context(model, tok, val_text, args.stride, args.batch_size,
+                                                               window)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
-        context = model.config.block_size * r["chars_per_token"]
+        context = window * r["chars_per_token"]
         rows.append(
             f"| `{path}` | {kind} | {tok.vocab_size} | {model.num_params():,} | {r['tokens']:,} | "
             f"{r['chars_per_token']:.2f} | {context:.0f} | {r['loss']:.4f} | {r['bits_per_token']:.3f} | "

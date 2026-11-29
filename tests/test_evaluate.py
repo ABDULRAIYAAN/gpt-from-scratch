@@ -8,8 +8,8 @@ import torch
 from torch.nn import functional as F
 
 from data import DEFAULT_PATH, split_text
-from evaluate import (context_buckets, evaluate_text, load_checkpoint, loss_by_char_context, loss_by_context,
-                      nll_by_context, per_target_nll, token_char_counts, total_nll)
+from evaluate import (check_window, context_buckets, evaluate_text, load_checkpoint, loss_by_char_context,
+                      loss_by_context, nll_by_context, per_target_nll, token_char_counts, total_nll)
 from model import GPT, GPTConfig
 from tokenizer import BPETokenizer, CharTokenizer
 
@@ -379,3 +379,91 @@ def test_by_context_chars_prints_both_models_side_by_side(tmp_path):
                           "--by-context", "--device", "cpu"],
                          capture_output=True, text=True, check=True, cwd=ROOT).stdout
     assert "by context length (tokens the prediction could see)" in out and "side by side" not in out
+
+
+# ---- a shorter window than block_size, to compare models trained with different windows ----
+
+
+def test_window_defaults_to_block_size():
+    model, ids = tiny_model(), random_ids(41, seed=4)
+    T = TINY.block_size
+    assert check_window(None, T) == T
+    for stride in [None, 1, 3]:
+        assert total_nll(model, ids, stride, 4) == total_nll(model, ids, stride, 4, window=T)
+        a, b = per_target_nll(model, ids, stride, 4), per_target_nll(model, ids, stride, 4, window=T)
+        assert torch.equal(a[0], b[0]) and torch.equal(a[1], b[1])
+
+
+def test_window_must_fit_the_model_and_the_stride_must_fit_the_window():
+    model, ids = tiny_model(), random_ids(30)
+    for bad in [0, TINY.block_size + 1]:
+        with pytest.raises(ValueError, match="window"):
+            total_nll(model, ids, window=bad)
+    with pytest.raises(ValueError, match="stride"):
+        total_nll(model, ids, stride=5, window=4)
+
+
+@pytest.mark.parametrize("window", [1, 3, 5])
+@pytest.mark.parametrize("stride,context_of", [(None, lambda t, w: (t - 1) % w + 1), (1, lambda t, w: min(t, w))])
+def test_window_caps_the_context_of_every_target(window, stride, context_of):
+    model, ids = tiny_model(), random_ids(30, seed=window)
+    nll, context = per_target_nll(model, ids, stride=stride, batch_size=3, window=window)
+    total, scored = total_nll(model, ids, stride=stride, batch_size=3, window=window)
+    assert scored == len(ids) - 1 and nll.sum().item() == pytest.approx(total, rel=1e-6)
+    with torch.no_grad():
+        for t in range(1, len(ids)):
+            c = context_of(t, window)
+            assert context[t - 1].item() == c
+            logits, _ = model(ids[t - c : t].unsqueeze(0))
+            ref = -F.log_softmax(logits[0, -1], dim=-1)[ids[t]].item()
+            assert nll[t - 1].item() == pytest.approx(ref, rel=1e-5, abs=1e-6)
+
+
+def test_a_window_scores_like_a_model_trained_with_that_block_size():
+    # A model with block_size 8 read through a 4-token window is the same function as the
+    # model with block_size 4 that keeps the first 4 rows of its position table.
+    big = tiny_model(seed=2)
+    small = GPT(GPTConfig(**{**vars(TINY), "block_size": 4})).eval()
+    state = big.state_dict()
+    state["position_embedding_table.weight"] = state["position_embedding_table.weight"][:4]
+    small.load_state_dict(state)
+    ids = random_ids(37, seed=9)
+    for stride in [None, 1, 3]:
+        a = total_nll(big, ids, stride, 4, window=4)[0]
+        b = total_nll(small, ids, stride, 4)[0]
+        assert a == pytest.approx(b, rel=1e-6)
+
+
+def test_loss_by_context_stops_at_the_window():
+    tok = CharTokenizer.from_text(SPEECH)
+    torch.manual_seed(0)
+    model = GPT(GPTConfig(**{**vars(TINY), "vocab_size": tok.vocab_size})).eval()
+    nll, count = nll_by_context(model, torch.tensor(tok.encode(SPEECH)), window=4)
+    assert nll.shape == count.shape == (4,)
+    rows = loss_by_context(model, tok, SPEECH, window=4)
+    assert rows[-1]["context"] == (3, 4) and sum(r["targets"] for r in rows) == len(SPEECH) - 1
+    char_rows = loss_by_char_context(model, tok, SPEECH, window=4)
+    assert [r["context"] for r in char_rows] == [r["context"] for r in rows]
+
+
+def test_window_on_the_command_line(tmp_path):
+    text = SPEECH * 3
+    data = tmp_path / "speech.txt"
+    data.write_text(text, encoding="utf-8")
+    _, val_text = split_text(text)
+    tok = CharTokenizer.from_text(text)
+    torch.manual_seed(1)
+    model = GPT(GPTConfig(**{**vars(TINY), "vocab_size": tok.vocab_size})).eval()
+    path = tmp_path / "char.pt"
+    torch.save({"model": model.state_dict(), "model_config": vars(model.config), "tokenizer": tok.state()}, path)
+    cmd = [sys.executable, os.path.join(ROOT, "evaluate.py"), str(path), "--data", str(data), "--device", "cpu"]
+
+    out = subprocess.run(cmd + ["--window", "4", "--stride", "1"], capture_output=True, text=True,
+                         check=True, cwd=ROOT).stdout
+    r = evaluate_text(model, tok, val_text, stride=1, window=4)
+    assert f"| 4 | {r['loss']:.4f} | {r['bits_per_token']:.3f} | **{r['bits_per_char']:.3f}** |" in out
+
+    # Too big for this checkpoint, or a stride longer than the window: a clear error, not a traceback.
+    for extra in [["--window", "9"], ["--window", "4", "--stride", "5"]]:
+        res = subprocess.run(cmd + extra, capture_output=True, text=True, cwd=ROOT)
+        assert res.returncode == 2 and "Traceback" not in res.stderr and str(path) in res.stderr

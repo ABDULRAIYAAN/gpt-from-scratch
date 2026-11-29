@@ -20,3 +20,4 @@ checkpoints/final.pt
 checkpoints/resume.pt
 checkpoints/resume.pt.tmp
 checkpoints/pick/
+checkpoints/window/

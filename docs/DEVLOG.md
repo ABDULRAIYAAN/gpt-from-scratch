@@ -1,5 +1,27 @@
 # Devlog
 
+## 2026-11-29: A 32-character window, compared at equal context
+
+**Why.** The last two entries showed the character model gets nothing measurable from characters more than about 16-32 back. If that's right, a model trained with a 32-character window should do as well as the 64-character one, so I trained one and checked. The catch is the comparison itself: `evaluate.py` always scored a checkpoint with its own `block_size`, so two models with different windows were scored with different amounts of context, and there was no way to give them the same.
+
+**What changed.** `evaluate.py` has a new `--window N` and a `window` argument on every scoring function (`total_nll`, `evaluate_text`, `per_target_nll`, `nll_by_context`, `loss_by_context`, `loss_by_char_context`). It caps the window the model reads at N tokens instead of `block_size`, and `--stride` then counts against N, so `--window 32 --stride 1` predicts every target from exactly the 32 tokens before it, whatever the checkpoint was trained with. `check_window` refuses a window bigger than the checkpoint's `block_size` (its position table only has that many rows), and the command line now turns a bad `--window` or `--stride` into a one-line error with the checkpoint's name instead of a traceback. The default is unchanged, and every existing number comes out the same. No training code changed: `--block-size` and `--batch-size` already override the preset.
+
+**Numbers.** I trained the `small` config for 5,000 steps with the default window (64, batch 32) and with `--block-size 32 --batch-size 64`, which keeps 2,048 characters per step, on seeds 1337 and 1. Each pair ran side by side with one CPU thread each. The 64-window runs reproduced the earlier ones exactly (2.319 and 2.305 bits per character for the last step). In bits per character on the full validation split:
+
+| Scored with | Seed | 64 window | 32 window |
+|---|---|---|---|
+| Back-to-back windows (default) | 1337 / 1 | 2.319 / 2.305 | 2.350 / 2.359 |
+| `--stride 1` (full window every time) | 1337 / 1 | 2.278 / 2.273 | 2.252 / 2.267 |
+| `--window 32 --stride 1` | 1337 / 1 | 2.270 / 2.258 | 2.252 / 2.267 |
+
+By the default score the 32 window looks 0.03-0.05 bits worse, but half its targets get 16 characters of context or fewer under that scoring, against a quarter for the 64 window, and `--by-context chars` shows it level or ahead at every context length except 9-16 on seed 1. With a full window for every prediction, which is what generation sees, it averages 2.260 against 2.276. A 0.016 gap from two seeds is inside the noise I measured with `seeds.py`, so I'd call it the same. The surprise is the last row: the 64-window model scores better when it only gets the last 32 characters than with its whole window, on both seeds (by 0.008 and 0.015). So the far half of the window isn't just unused, it slightly hurts. The 32-window runs were a bit quicker, 14.3 against 16.2 minutes for seed 1337 and 17.7 against 19.1 for seed 1 (that pair shared the CPU with the test suite for its first 8 minutes). Scoring two checkpoints with `--stride 1` took 134-135 s, and 82-84 s with `--window 32`. Everything is in `results/window_eval.txt`.
+
+I kept 64 as the default, so `checkpoints/ckpt.pt`, the demo and the Gradio app don't change.
+
+**Tests.** In `tests/test_evaluate.py`: no window and `window=block_size` give identical scores; a window that is too big or too small, or a stride longer than the window, is refused; for windows of 1, 3 and 5 with back-to-back windows and with `--stride 1`, every target gets the context it should and the score of a reference that runs one forward pass per target; a block-size-8 model read through a 4-token window scores exactly like the same weights with a 4-row position table, for three strides; the context tables stop at the window; and the command line prints the windowed score and gives a clean error for a bad window or stride. 199 tests pass, up from 188.
+
+**Next.** Two seeds can't separate 2.260 from 2.276. Training a 16-character window would show where the cost really starts, and it is another cheap CPU run.
+
 ## 2026-11-28: Loss by context length, counted in characters
 
 **Why.** Yesterday's breakdown showed the character model stops improving after about 16-32 characters of its 64. The obvious follow-up was the BPE model, whose 64-token window holds about 120 characters: does it use the extra text? `--by-context` couldn't answer that, because it counts context in tokens, and a token is one character or several. "16 tokens of context" is about 30 characters for BPE and 16 for the character model, so the two tables don't line up.
