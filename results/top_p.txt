@@ -1,0 +1,35 @@
+Nucleus (top-p) sampling on the committed checkpoints/ckpt.pt (character model, step 4500).
+Measured 2026-11-30 on a 2-core CPU, one thread, PyTorch 2.15.0+cu132; times include the test suite running alongside.
+Nucleus sizes come from top_p_filter over the full validation split with back-to-back 64-character windows.
+Bits/char scores each generated text with the unfiltered model at temperature 1, with back-to-back windows.
+
+Nucleus size on the validation split (of 65 characters):
+  top_p 0.5: mean 2.18, median 1, 1 token kept for 53.9% of predictions, max 12
+  top_p 0.8: mean 4.46, median 3, 1 token kept for 28.7% of predictions, max 24
+  top_p 0.9: mean 6.26, median 4, 1 token kept for 19.6% of predictions, max 32
+  top_p 0.95: mean 8.18, median 6, 1 token kept for 13.5% of predictions, max 37
+
+Generated text: 8 rows x 5000 characters per setting, seed 1337, --kv-cache
+Real words = share of generated words (runs of letters, lowercased) that appear in the training split
+Distinct = distinct words / all words; bits/char = the model's own average surprise at what it wrote (T=1, no filtering)
+setting                words  real words  distinct  bits/char    time
+T=1.0                   7596       84.8%     28.4%      2.108    9.7s
+T=0.8                   7801       91.5%     20.3%      1.827    9.9s
+top-k 10                7832       89.4%     21.9%      1.919   10.5s
+top-p 0.95              7734       90.0%     22.7%      1.909   10.3s
+top-p 0.9               7848       92.4%     19.2%      1.820   10.1s
+top-p 0.8               7992       95.2%     14.2%      1.687   10.4s
+T=0.8, top-p 0.9        8063       95.7%     13.7%      1.652   10.6s
+
+Sample, top-p 0.9 (first 300 characters of row 0):
+
+Canst her deed, I have not not a mind;
+Let me thy me business so tempting all this.
+
+As you gentlewoman:
+So behalf, sir, to-morrow the news, I am power.
+
+KING RICHARD III:
+Well, then hate spaked to be that thy suit of news:
+Then had in eather not blood passed and faults
+As whose rain pale how is the

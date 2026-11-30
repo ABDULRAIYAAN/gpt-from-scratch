@@ -1,5 +1,29 @@
 # Devlog
 
+## 2026-11-30: Nucleus (top-p) sampling
+
+**Why.** All the recent work has been about the model's probabilities, but the text people actually read also depends on how those probabilities get sampled, and `generate()` only had temperature and top-k. Top-k cuts the same number of tokens at every step, which is the wrong shape for a character model: halfway through "ROMEO" the next character is almost certain, while at the start of a line twenty different ones are plausible. Top-p cuts by probability mass instead, so the number of tokens kept follows the model's confidence.
+
+**What changed.** New `top_p_filter` in `model.py` takes logits (B, V), sorts each row, and keeps a token if the tokens ranked above it hold less than `top_p` of the probability. Everything else becomes -inf, put back in vocabulary order with a scatter, so a softmax renormalises over what's left. The most likely token is always kept (nothing is ranked above it), and so is the token that takes the total past `top_p`. `_sample` applies it after temperature and top-k, and `generate()` and `sample.py` take `top_p` / `--top-p`. `top_p=1.0` skips the filter, so the samples are exactly the same as without it, and anything outside (0, 1] is refused with a clear error. Nothing else changes: the default is off, so `checkpoints/ckpt.pt`, the browser demo and the app sample the same way as before.
+
+**Numbers.** On the committed model, over the full validation split, top-p 0.9 keeps 6.3 of the 65 characters on average (median 4, max 32), and only one character for 19.6% of predictions. At 0.8 it's 4.5 on average and one character 28.7% of the time. Then I generated 8 rows of 5,000 characters per setting (seed 1337, with the KV cache, about 10 s each) and counted how many generated words exist in the training text, how many are distinct, and the model's own bits per character on what it wrote:
+
+| Setting | Real words | Distinct | Bits/char |
+|---|---|---|---|
+| Temperature 1.0 | 84.8% | 28.4% | 2.108 |
+| Top-k 10 | 89.4% | 21.9% | 1.919 |
+| Top-p 0.95 | 90.0% | 22.7% | 1.909 |
+| Temperature 0.8 | 91.5% | 20.3% | 1.827 |
+| Top-p 0.9 | 92.4% | 19.2% | 1.820 |
+| Top-p 0.8 | 95.2% | 14.2% | 1.687 |
+| Temperature 0.8 + top-p 0.9 | 95.7% | 13.7% | 1.652 |
+
+I expected top-p to clearly beat temperature, and it doesn't. Every way of cutting the tail moves along the same line: more real words, fewer distinct ones. Top-p 0.95 is slightly ahead of top-k 10 on both, but top-p 0.9 and temperature 0.8 end up in about the same place. So it's a nicer knob to turn, not free quality. One seed and one prompt, so I wouldn't read anything into differences of a point or so. Output is in `results/top_p.txt`.
+
+**Tests.** New `tests/test_top_p.py` (15 tests): on hand-picked probabilities it keeps exactly the fewest tokens that reach `top_p`; the top token survives even a tiny `top_p`; kept logits are untouched, rows are filtered independently, and dropping the least likely kept token always falls below `top_p`; shuffling the vocabulary shuffles the result the same way; the input isn't modified; bad values are refused by the filter, `generate()` and `sample.py`; 20,000 draws never hit a dropped token and match the renormalised probabilities; it combines with temperature and top-k in the right order; `top_p=1.0` gives exactly the same samples as no top-p; replaying a generated sample step by step, every token was inside that step's nucleus; the cached and uncached paths agree inside the window; and `sample.py --top-p` runs and is reproducible with a seed. Skipping the scatter back to vocabulary order, or loosening the cut-off, makes four of them fail. All 214 tests pass, up from 199.
+
+**Next.** Add top-p to `web/engine.js` and give the browser demo and the Gradio app a top-p control, keeping the default sample on load the same.
+
 ## 2026-11-29: A 32-character window, compared at equal context
 
 **Why.** The last two entries showed the character model gets nothing measurable from characters more than about 16-32 back. If that's right, a model trained with a 32-character window should do as well as the 64-character one, so I trained one and checked. The catch is the comparison itself: `evaluate.py` always scored a checkpoint with its own `block_size`, so two models with different windows were scored with different amounts of context, and there was no way to give them the same.

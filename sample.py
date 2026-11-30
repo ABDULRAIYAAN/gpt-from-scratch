@@ -5,6 +5,7 @@ Usage:
     python sample.py
     python sample.py --prompt "ROMEO:" --tokens 500 --temperature 0.8
     python sample.py --tokens 5000 --kv-cache    # faster: reuse keys and values between steps
+    python sample.py --top-p 0.9                 # nucleus sampling: drop the unlikely tail each step
 """
 
 import argparse
@@ -12,7 +13,7 @@ import argparse
 import torch
 
 from data import pick_device
-from model import GPT, GPTConfig
+from model import GPT, GPTConfig, check_top_p
 from tokenizer import load_tokenizer
 
 
@@ -22,7 +23,9 @@ def main():
     p.add_argument("--prompt", default="\n")
     p.add_argument("--tokens", type=int, default=500)
     p.add_argument("--temperature", type=float, default=1.0, help="<1 = safer, >1 = wilder")
-    p.add_argument("--top-k", type=int, default=None)
+    p.add_argument("--top-k", type=int, default=None, help="sample only from the k most likely tokens")
+    p.add_argument("--top-p", type=float, default=None,
+                   help="nucleus sampling: only the most likely tokens that together hold this much probability, e.g. 0.9")
     p.add_argument("--num-samples", type=int, default=1)
     p.add_argument("--kv-cache", action="store_true",
                    help="reuse keys and values between steps; once the window fills, context drops to half of it")
@@ -30,6 +33,10 @@ def main():
     p.add_argument("--seed", type=int, default=None)
     args = p.parse_args()
 
+    try:
+        check_top_p(args.top_p)
+    except ValueError as e:
+        p.error(str(e))
     if args.seed is not None:
         torch.manual_seed(args.seed)
     device = pick_device(args.device)
@@ -44,7 +51,7 @@ def main():
     idx = torch.tensor([tok.encode(args.prompt)], dtype=torch.long, device=device)
     for i in range(args.num_samples):
         out = model.generate(idx, args.tokens, temperature=args.temperature, top_k=args.top_k,
-                             use_cache=args.kv_cache)
+                             top_p=args.top_p, use_cache=args.kv_cache)
         print(tok.decode(out[0].tolist()))
         if i < args.num_samples - 1:
             print("\n" + "-" * 40 + "\n")

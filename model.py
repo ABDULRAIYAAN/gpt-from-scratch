@@ -56,6 +56,31 @@ def upgrade_state_dict(state_dict: dict, n_head: int, n_layer: int) -> dict:
     return sd
 
 
+def check_top_p(top_p: float | None):
+    """Refuse a top_p outside (0, 1]: 0 would keep no tokens, and above 1 means nothing."""
+    if top_p is not None and not 0.0 < top_p <= 1.0:
+        raise ValueError(f"top_p must be in (0, 1], got {top_p}")
+
+
+def top_p_filter(logits, top_p: float):
+    """Nucleus (top-p) filtering: keep the fewest most-likely tokens whose probabilities add up to top_p.
+
+    logits: (B, V). Returns a copy with every other token set to -inf, so a softmax over it
+    renormalises over the kept tokens. Unlike top-k, the number kept changes with the step:
+    after "ROMEO" a confident model may keep one or two characters, at the start of a word
+    it may keep twenty. A token is kept if the tokens ranked strictly above it hold less than
+    top_p of the probability, so the most likely token is always kept, and the token that
+    takes the total past top_p is kept too. Equal probabilities are ranked by the sort.
+    """
+    check_top_p(top_p)
+    sorted_logits, order = torch.sort(logits, dim=-1, descending=True)  # (B, V) each
+    probs = F.softmax(sorted_logits, dim=-1)                             # (B, V), largest first
+    above = probs.cumsum(dim=-1) - probs  # (B, V): mass of the tokens ranked above each one
+    drop_sorted = above >= top_p          # the top token has above = 0, so it is never dropped
+    drop = torch.zeros_like(drop_sorted).scatter(-1, order, drop_sorted)  # back to vocab order
+    return logits.masked_fill(drop, float("-inf"))
+
+
 class KVCache:
     """Keys and values already computed for the tokens in the context window.
 
@@ -268,18 +293,24 @@ class GPT(nn.Module):
         return logits[:, -1, :]
 
     @staticmethod
-    def _sample(logits, temperature: float, top_k: int | None):
-        """Draw one token per row from logits (B, vocab_size), returning (B, 1)."""
+    def _sample(logits, temperature: float, top_k: int | None, top_p: float | None = None):
+        """Draw one token per row from logits (B, vocab_size), returning (B, 1).
+
+        Temperature scales the logits first, then top-k and top-p remove unlikely tokens
+        (top-p is measured on what top-k left, renormalised), and the rest are sampled.
+        """
         logits = logits / temperature
         if top_k is not None:
             v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
             logits[logits < v[:, [-1]]] = float("-inf")
+        if top_p is not None:
+            logits = top_p_filter(logits, top_p)
         probs = F.softmax(logits, dim=-1)
         return torch.multinomial(probs, num_samples=1)  # (B, 1)
 
     @torch.no_grad()
     def generate(self, idx, max_new_tokens: int, temperature: float = 1.0, top_k: int | None = None,
-                 use_cache: bool = False):
+                 use_cache: bool = False, top_p: float | None = None):
         """Autoregressively sample max_new_tokens tokens, extending idx of shape (B, T).
 
         Without the cache every step reruns the last block_size tokens, so the context is
@@ -287,7 +318,13 @@ class GPT(nn.Module):
         token; the results are the same until the window fills, after which the context
         drops back to half the window (see next_logits). That is much faster for long
         samples, but not token-for-token identical past the first window.
+
+        top_p (nucleus sampling) keeps, at each step, only the most likely tokens whose
+        probabilities add up to top_p; see top_p_filter. None or 1.0 keeps every token.
         """
+        check_top_p(top_p)
+        if top_p is not None and top_p >= 1.0:
+            top_p = None  # keep everything, and skip the sort so the samples match top_p=None exactly
         cache = KVCache(self.config.n_layer) if use_cache else None
         for _ in range(max_new_tokens):
             if use_cache:
@@ -296,6 +333,6 @@ class GPT(nn.Module):
                 idx_cond = idx[:, -self.config.block_size:]  # crop to the context window
                 logits, _ = self(idx_cond)
                 logits = logits[:, -1, :]                    # only the last time step matters
-            idx_next = self._sample(logits, temperature, top_k)  # (B, 1)
+            idx_next = self._sample(logits, temperature, top_k, top_p)  # (B, 1)
             idx = torch.cat((idx, idx_next), dim=1)
         return idx
