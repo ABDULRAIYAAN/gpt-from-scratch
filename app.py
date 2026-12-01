@@ -48,11 +48,17 @@ def clean_prompt(tok, prompt: str) -> str:
     return prompt or "\n"
 
 
-def write(model: GPT, tok, prompt: str, length: int, temperature: float):
+def slider_top_p(value: float) -> float | None:
+    """The top-p slider's value as generate() takes it: 1.0 (the slider's top) means off."""
+    return None if value >= 1.0 else float(value)
+
+
+def write(model: GPT, tok, prompt: str, length: int, temperature: float, top_p: float | None = None):
     """Yield the prompt plus the text written so far, until `length` new characters exist.
 
     Length is counted in characters for both tokenizers, so the slider means the same thing
     whichever model is loaded; a BPE model needs about half as many steps to get there.
+    top_p=None samples from every token, exactly as before top-p existed.
     """
     clean = clean_prompt(tok, prompt)
     idx = torch.tensor([tok.encode(clean)], dtype=torch.long)  # (1, T)
@@ -60,7 +66,7 @@ def write(model: GPT, tok, prompt: str, length: int, temperature: float):
     text, written, last_yield = clean, 0, 0
     # Always finishes: at worst a character takes 4 byte tokens (or comes out as U+FFFD).
     while written < length:
-        idx = model.generate(idx, 1, temperature=temperature)  # (1, T + 1)
+        idx = model.generate(idx, 1, temperature=temperature, top_p=top_p)  # (1, T + 1)
         piece = stream.push(idx[0, -1].item())  # "" while a multi-byte character is unfinished
         text += piece
         written += len(piece)
@@ -87,8 +93,8 @@ def describe(model: GPT, tok) -> str:
 def build_demo(model: GPT, tok):
     import gradio as gr  # only needed to serve the page, so the functions above work without it
 
-    def on_click(prompt: str, length: float, temperature: float):
-        yield from write(model, tok, prompt, int(length), temperature)
+    def on_click(prompt: str, length: float, temperature: float, top_p: float):
+        yield from write(model, tok, prompt, int(length), temperature, slider_top_p(top_p))
 
     with gr.Blocks(title="Tiny Shakespeare GPT") as demo:
         gr.Markdown(describe(model, tok))
@@ -97,10 +103,13 @@ def build_demo(model: GPT, tok):
                 prompt = gr.Textbox(label="Opening lines", value="ROMEO:\n", lines=4)
                 length = gr.Slider(100, 2000, value=600, step=100, label="Length (characters)")
                 temperature = gr.Slider(0.3, 1.5, value=0.8, step=0.1, label="Temperature")
+                top_p = gr.Slider(0.5, 1.0, value=1.0, step=0.05, label="Top-p (1.0 = off)",
+                                  info="Only sample from the likeliest characters that together "
+                                       "hold this share of the probability.")
                 go = gr.Button("Write the scene")
             with gr.Column(scale=2):
                 output = gr.Textbox(label="Script", lines=24)
-        go.click(on_click, [prompt, length, temperature], output, api_name="write")
+        go.click(on_click, [prompt, length, temperature, top_p], output, api_name="write")
     return demo
 
 

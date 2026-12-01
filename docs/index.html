@@ -102,6 +102,7 @@ input[type="range"] { width: 100%; accent-color: var(--brass); }
 .cand:first-child .bar { background: var(--brass); }
 .cand .pct { font-family: var(--mono); font-size: 12px; color: var(--stone-dim); text-align: right; font-variant-numeric: tabular-nums; }
 .cand.picked { border-color: var(--brass); }
+.cand.cut .ch, .cand.cut .pct { color: var(--stone-dim); opacity: 0.55; }
 .lens { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; }
 .cell { aspect-ratio: 1 / 1.25; display: grid; place-items: center; font-family: var(--mono); font-size: 12px; color: var(--stone); border-radius: 3px; background: rgba(201, 163, 90, 0); transition: background-color 160ms linear; overflow: hidden; }
 .cell.empty { color: transparent; }
@@ -181,6 +182,12 @@ footer { border-top: 1px solid var(--rule); padding-top: 18px; display: flex; ju
         <label class="label" for="temp">Temperature <output id="temp-out" for="temp">0.8</output></label>
         <input type="range" id="temp" min="0.3" max="1.5" step="0.1" value="0.8">
         <p class="hint">Drag it and watch the bars on the right. Low makes the top guess dominate; high spreads the odds.</p>
+      </div>
+
+      <div class="field">
+        <label class="label" for="top-p">Top-p <output id="top-p-out" for="top-p">off</output></label>
+        <input type="range" id="top-p" min="0.5" max="1" step="0.05" value="1">
+        <p class="hint">Keeps only the likeliest guesses that together hold this share of the odds, and never picks the rest. How many survive changes every step.</p>
       </div>
 
       <div class="actions">
@@ -419,6 +426,27 @@ function decodeTensor(t) {
   return out;
 }
 
+// Nucleus (top-p) filtering, the same rule as top_p_filter in model.py.
+// p: probabilities (V), which may be unnormalised (they are divided by their sum here).
+// Returns a Uint8Array (V) with 1 for every token kept: a token is kept if the tokens
+// ranked strictly above it hold less than topP of the probability, so the most likely
+// token is always kept, and so is the one that takes the total past topP. topP >= 1
+// keeps everything. Equal probabilities are ranked by id, lowest first.
+function nucleusMask(p, topP) {
+  const V = p.length, keep = new Uint8Array(V);
+  if (!(topP > 0 && topP <= 1)) throw new Error(`top-p must be in (0, 1], got ${topP}`);
+  if (topP >= 1) return keep.fill(1);
+  let sum = 0; for (let i = 0; i < V; i++) sum += p[i];
+  const order = Array.from(p.keys()).sort((a, b) => p[b] - p[a] || a - b);
+  let above = 0;  // mass of the tokens ranked above the current one
+  for (const i of order) {
+    if (above >= topP * sum) break;
+    keep[i] = 1;
+    above += p[i];
+  }
+  return keep;
+}
+
 function createGPT(blob) {
   const cfg = blob.config, C = cfg.n_embd, NH = cfg.n_head, HS = C / NH, L = cfg.n_layer, V = cfg.vocab_size;
   const W = {};
@@ -540,7 +568,10 @@ function createGPT(blob) {
     return out;
   }
 
-  function sample(lg, temperature, topK, rand) {
+  // Temperature first, then top-k, then top-p measured on what top-k left (like
+  // GPT._sample in model.py), then one draw. With topP = 1 the filter is skipped and
+  // rand() is called exactly once, so seeded samples are the same as before top-p existed.
+  function sample(lg, temperature, topK, rand, topP = 1) {
     const p = new Float32Array(V);
     let mx = -Infinity;
     for (let i = 0; i < V; i++) { p[i] = lg[i] / temperature; if (p[i] > mx) mx = p[i]; }
@@ -548,16 +579,22 @@ function createGPT(blob) {
       const cut = Array.from(p).sort((a, b) => b - a)[topK - 1];
       for (let i = 0; i < V; i++) if (p[i] < cut) p[i] = -Infinity;
     }
-    let sum = 0; for (let i = 0; i < V; i++) { p[i] = Math.exp(p[i] - mx); sum += p[i]; }
+    for (let i = 0; i < V; i++) p[i] = Math.exp(p[i] - mx);  // unnormalised probabilities
+    if (topP < 1) { const keep = nucleusMask(p, topP); for (let i = 0; i < V; i++) if (!keep[i]) p[i] = 0; }
+    let sum = 0; for (let i = 0; i < V; i++) sum += p[i];
     let r = rand() * sum;
     for (let i = 0; i < V; i++) { r -= p[i]; if (r <= 0) return i; }
     return V - 1;
   }
 
-  function softmax(lg, temperature) {
+  // Next-token probabilities at this temperature. With topP < 1 the tokens outside the
+  // nucleus get 0 and the rest are renormalised, so these are the odds pick() draws from.
+  function softmax(lg, temperature, topP = 1) {
     const p = new Float32Array(V); let mx = -Infinity;
     for (let i = 0; i < V; i++) { p[i] = lg[i] / temperature; if (p[i] > mx) mx = p[i]; }
-    let sum = 0; for (let i = 0; i < V; i++) { p[i] = Math.exp(p[i] - mx); sum += p[i]; }
+    for (let i = 0; i < V; i++) p[i] = Math.exp(p[i] - mx);
+    if (topP < 1) { const keep = nucleusMask(p, topP); for (let i = 0; i < V; i++) if (!keep[i]) p[i] = 0; }
+    let sum = 0; for (let i = 0; i < V; i++) sum += p[i];
     for (let i = 0; i < V; i++) p[i] /= sum;
     return p;
   }
@@ -574,9 +611,9 @@ function createGPT(blob) {
     let ctx = promptIds.length ? promptIds.slice(-block) : START.slice();
     let lg = Float32Array.from(prime(ctx)), att = lastAtt;
     return {
-      probs: (temperature = 1.0) => softmax(lg, temperature),
+      probs: (temperature = 1.0, topP = 1) => softmax(lg, temperature, topP),
       attention: () => ({ ids: ctx.slice(), weights: att }),
-      pick: (temperature = 1.0, topK = 0, rand = Math.random) => sample(lg, temperature, topK, rand),
+      pick: (temperature = 1.0, topK = 0, rand = Math.random, topP = 1) => sample(lg, temperature, topK, rand, topP),
       push(t) {
         ctx.push(t);
         if (pos >= block) { ctx = ctx.slice(-keep); lg = Float32Array.from(prime(ctx)); }
@@ -588,9 +625,9 @@ function createGPT(blob) {
 
   // Streaming generator. When the context window fills, it re-primes on the most
   // recent half of the window, so the model always sees between block/2 and block tokens.
-  function generator(promptIds, { temperature = 1.0, topK = 0, rand = Math.random } = {}) {
+  function generator(promptIds, { temperature = 1.0, topK = 0, rand = Math.random, topP = 1 } = {}) {
     const s = session(promptIds);
-    return { next() { const t = s.pick(temperature, topK, rand); s.push(t); return t; } };
+    return { next() { const t = s.pick(temperature, topK, rand, topP); s.push(t); return t; } };
   }
 
   // The character tokenizer throws on characters it never saw; the page drops them
@@ -614,7 +651,7 @@ function createGPT(blob) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { createGPT };
+if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
 
 </script>
 <script>
@@ -684,22 +721,31 @@ if (typeof module !== 'undefined') module.exports = { createGPT };
   for (let i = 0; i < WINDOW; i++) { const d = document.createElement('div'); d.className = 'cell empty'; lensEl.appendChild(d); cells.push(d); }
 
   function temperature() { return Number($('temp').value); }
+  function topP() { return Number($('top-p').value); }
+  // How the sheet title and the guesses panel describe the sampling settings.
+  function settingsText() {
+    return 'temperature ' + temperature().toFixed(1) + (topP() < 1 ? ', top-p ' + topP().toFixed(2) : '');
+  }
 
   function renderNotes(pickedId) {
     if (!sess) return;
-    const p = sess.probs(temperature());
-    const order = Array.from(p.keys()).sort((a, b) => p[b] - p[a]).slice(0, N_CANDS);
+    // Rank by the plain probabilities, but show the odds the model actually samples from:
+    // with top-p on, guesses outside the nucleus are marked cut and the rest renormalised.
+    const raw = sess.probs(temperature());
+    const p = topP() < 1 ? sess.probs(temperature(), topP()) : raw;
+    const order = Array.from(raw.keys()).sort((a, b) => raw[b] - raw[a]).slice(0, N_CANDS);
     const top = p[order[0]];
     order.forEach((id, i) => {
-      const row = candRows[i];
+      const row = candRows[i], cut = p[id] === 0;
       row.dataset.id = id;
       row.querySelector('.ch').innerHTML = charLabel(gpt.piece(id));
       row.querySelector('.bar').style.width = (100 * p[id] / top).toFixed(1) + '%';
       const pct = p[id] * 100;
-      row.querySelector('.pct').textContent = pct >= 10 ? pct.toFixed(0) + '%' : pct >= 1 ? pct.toFixed(1) + '%' : '<1%';
+      row.querySelector('.pct').textContent = cut ? 'cut' : pct >= 10 ? pct.toFixed(0) + '%' : pct >= 1 ? pct.toFixed(1) + '%' : '<1%';
+      row.classList.toggle('cut', cut);
       row.classList.toggle('picked', id === pickedId);
       row.disabled = running;
-      row.setAttribute('aria-label', 'Choose ' + tokenName(gpt.piece(id)) + ', ' + pct.toFixed(1) + ' percent');
+      row.setAttribute('aria-label', 'Choose ' + tokenName(gpt.piece(id)) + (cut ? ', cut by top-p' : ', ' + pct.toFixed(1) + ' percent'));
     });
     const { ids, weights } = sess.attention();
     let mx = 0; for (const w of weights) if (w > mx) mx = w;
@@ -725,7 +771,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT };
     if (showOnSheet) {
       clearScript();
       append(gpt.decode(promptIds()), 'prompt');
-      $('sheet-title').textContent = 'Written just now, temperature ' + temperature().toFixed(1);
+      $('sheet-title').textContent = 'Written just now, ' + settingsText();
     }
   }
   let sheetLive = false; // true once the sheet shows the current session
@@ -763,12 +809,14 @@ if (typeof module !== 'undefined') module.exports = { createGPT };
     speed = b.dataset.speed;
     $('speed').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   }));
-  $('temp').addEventListener('input', e => {
-    const t = Number(e.target.value).toFixed(1);
-    $('temp-out').textContent = t;
-    $('cand-sub').textContent = 'The model’s top guesses for the next character, at temperature ' + t + '. Click one to choose it yourself.';
+  function onSamplingChange() {
+    $('temp-out').textContent = temperature().toFixed(1);
+    $('top-p-out').textContent = topP() < 1 ? topP().toFixed(2) : 'off';
+    $('cand-sub').textContent = 'The model’s top guesses for the next character, at ' + settingsText() + '. Click one to choose it yourself.';
     if (!running) renderNotes(-1);
-  });
+  }
+  $('temp').addEventListener('input', onSamplingChange);
+  $('top-p').addEventListener('input', onSamplingChange);
   $('copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(plain); setStatus('Copied to clipboard'); }
     catch (e) { setStatus('Copy was blocked. Select the text and copy it by hand.'); }
@@ -782,7 +830,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT };
   oneBtn.addEventListener('click', () => {
     if (!gpt || running) return;
     ensureLive();
-    const id = sess.pick(temperature());
+    const id = sess.pick(temperature(), 0, Math.random, topP());
     sess.push(id);
     write(id, 'c');
     renderNotes(-1);
@@ -810,7 +858,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT };
         const n = reduceMotion ? Math.max(s.per, 20) : s.per;
         let lastId = -1;
         for (let i = 0; i < n && written - startCount < length; i++) {
-          const id = sess.pick(temperature());
+          const id = sess.pick(temperature(), 0, Math.random, topP());
           sess.push(id); lastId = id;
           write(id, 'c');
         }

@@ -24,6 +24,27 @@ function decodeTensor(t) {
   return out;
 }
 
+// Nucleus (top-p) filtering, the same rule as top_p_filter in model.py.
+// p: probabilities (V), which may be unnormalised (they are divided by their sum here).
+// Returns a Uint8Array (V) with 1 for every token kept: a token is kept if the tokens
+// ranked strictly above it hold less than topP of the probability, so the most likely
+// token is always kept, and so is the one that takes the total past topP. topP >= 1
+// keeps everything. Equal probabilities are ranked by id, lowest first.
+function nucleusMask(p, topP) {
+  const V = p.length, keep = new Uint8Array(V);
+  if (!(topP > 0 && topP <= 1)) throw new Error(`top-p must be in (0, 1], got ${topP}`);
+  if (topP >= 1) return keep.fill(1);
+  let sum = 0; for (let i = 0; i < V; i++) sum += p[i];
+  const order = Array.from(p.keys()).sort((a, b) => p[b] - p[a] || a - b);
+  let above = 0;  // mass of the tokens ranked above the current one
+  for (const i of order) {
+    if (above >= topP * sum) break;
+    keep[i] = 1;
+    above += p[i];
+  }
+  return keep;
+}
+
 function createGPT(blob) {
   const cfg = blob.config, C = cfg.n_embd, NH = cfg.n_head, HS = C / NH, L = cfg.n_layer, V = cfg.vocab_size;
   const W = {};
@@ -145,7 +166,10 @@ function createGPT(blob) {
     return out;
   }
 
-  function sample(lg, temperature, topK, rand) {
+  // Temperature first, then top-k, then top-p measured on what top-k left (like
+  // GPT._sample in model.py), then one draw. With topP = 1 the filter is skipped and
+  // rand() is called exactly once, so seeded samples are the same as before top-p existed.
+  function sample(lg, temperature, topK, rand, topP = 1) {
     const p = new Float32Array(V);
     let mx = -Infinity;
     for (let i = 0; i < V; i++) { p[i] = lg[i] / temperature; if (p[i] > mx) mx = p[i]; }
@@ -153,16 +177,22 @@ function createGPT(blob) {
       const cut = Array.from(p).sort((a, b) => b - a)[topK - 1];
       for (let i = 0; i < V; i++) if (p[i] < cut) p[i] = -Infinity;
     }
-    let sum = 0; for (let i = 0; i < V; i++) { p[i] = Math.exp(p[i] - mx); sum += p[i]; }
+    for (let i = 0; i < V; i++) p[i] = Math.exp(p[i] - mx);  // unnormalised probabilities
+    if (topP < 1) { const keep = nucleusMask(p, topP); for (let i = 0; i < V; i++) if (!keep[i]) p[i] = 0; }
+    let sum = 0; for (let i = 0; i < V; i++) sum += p[i];
     let r = rand() * sum;
     for (let i = 0; i < V; i++) { r -= p[i]; if (r <= 0) return i; }
     return V - 1;
   }
 
-  function softmax(lg, temperature) {
+  // Next-token probabilities at this temperature. With topP < 1 the tokens outside the
+  // nucleus get 0 and the rest are renormalised, so these are the odds pick() draws from.
+  function softmax(lg, temperature, topP = 1) {
     const p = new Float32Array(V); let mx = -Infinity;
     for (let i = 0; i < V; i++) { p[i] = lg[i] / temperature; if (p[i] > mx) mx = p[i]; }
-    let sum = 0; for (let i = 0; i < V; i++) { p[i] = Math.exp(p[i] - mx); sum += p[i]; }
+    for (let i = 0; i < V; i++) p[i] = Math.exp(p[i] - mx);
+    if (topP < 1) { const keep = nucleusMask(p, topP); for (let i = 0; i < V; i++) if (!keep[i]) p[i] = 0; }
+    let sum = 0; for (let i = 0; i < V; i++) sum += p[i];
     for (let i = 0; i < V; i++) p[i] /= sum;
     return p;
   }
@@ -179,9 +209,9 @@ function createGPT(blob) {
     let ctx = promptIds.length ? promptIds.slice(-block) : START.slice();
     let lg = Float32Array.from(prime(ctx)), att = lastAtt;
     return {
-      probs: (temperature = 1.0) => softmax(lg, temperature),
+      probs: (temperature = 1.0, topP = 1) => softmax(lg, temperature, topP),
       attention: () => ({ ids: ctx.slice(), weights: att }),
-      pick: (temperature = 1.0, topK = 0, rand = Math.random) => sample(lg, temperature, topK, rand),
+      pick: (temperature = 1.0, topK = 0, rand = Math.random, topP = 1) => sample(lg, temperature, topK, rand, topP),
       push(t) {
         ctx.push(t);
         if (pos >= block) { ctx = ctx.slice(-keep); lg = Float32Array.from(prime(ctx)); }
@@ -193,9 +223,9 @@ function createGPT(blob) {
 
   // Streaming generator. When the context window fills, it re-primes on the most
   // recent half of the window, so the model always sees between block/2 and block tokens.
-  function generator(promptIds, { temperature = 1.0, topK = 0, rand = Math.random } = {}) {
+  function generator(promptIds, { temperature = 1.0, topK = 0, rand = Math.random, topP = 1 } = {}) {
     const s = session(promptIds);
-    return { next() { const t = s.pick(temperature, topK, rand); s.push(t); return t; } };
+    return { next() { const t = s.pick(temperature, topK, rand, topP); s.push(t); return t; } };
   }
 
   // The character tokenizer throws on characters it never saw; the page drops them
@@ -219,4 +249,4 @@ function createGPT(blob) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { createGPT };
+if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
