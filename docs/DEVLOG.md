@@ -1,5 +1,27 @@
 # Devlog
 
+## 2026-12-03: Training on Malay text
+
+**Why.** "Train on a different dataset, such as Malay text" was the last roadmap item that fits on a CPU. `train.py --data` already took any UTF-8 file, so the real work was getting a Malay text with a clear licence that this machine can download, and cleaning it into something a 0.8M-parameter model can learn from.
+
+**Where the text comes from.** New `prepare_malay.py` reads Malay Wikipedia (the Hugging Face copy of the 1 November 2023 dump, 368,628 articles) through the datasets-server rows API, using only `urllib`, so there's no new dependency. Wikipedia is CC BY-SA, so the script builds `data/malay.txt` locally and the text itself stays out of git, like Tiny Shakespeare. The raw articles weren't usable as they were. Most of Malay Wikipedia is one-line bot stubs ("Embung merupakan sebuah kampung yang terletak di Nepal."), every article ends with references, "see also" lists and categories, and stripped templates leave things like "Air (, formula kimia: H2O)". So `clean_article` normalises Unicode, turns dashes and curly quotes into ASCII, stops at the first "Rujukan", "Lihat juga", "Pautan luar" (or similar) heading, removes the empty brackets, and keeps only paragraphs that are at least 80 characters long, end in `.`, `!` or `?` and are pure printable ASCII. That last rule drops paragraphs with Jawi, Thai or accented names, and keeps the vocabulary at 95 characters instead of the 1,873 the raw text has. Articles with under 500 characters of prose left are dropped as stubs. To avoid getting only the oldest articles, it reads 64 pages of 100 spread evenly through the dump and interleaves them (first article of every page, then the second, and so on) until the next one would pass 1,115,394 characters, the length of Tiny Shakespeare. That also means the validation split, the last 10%, is a mix from across the dump. It takes about 17 s. Of 6,400 articles read, 1,465 survive and 401 are used: 1,095,947 characters.
+
+**Numbers.** I trained the `small` config with each tokenizer, 5,000 steps with a constant learning rate and seed 1337, the same recipe as the Shakespeare BPE comparison, both side by side on the 2-core CPU with one thread each (16.3 and 17.2 minutes). On the full validation split (109,595 characters):
+
+| | Characters | BPE, 512 tokens |
+|---|---|---|
+| Vocab / parameters | 95 / 824,415 | 512 / 931,584 |
+| Characters per token (val) | 1.00 | 2.15 |
+| Loss per token | 1.5525 | 3.1715 |
+| Bits per character | 2.240 | 2.124 |
+| Val - train loss at step 5000 (nats/token) | 0.15 | 0.76 |
+
+BPE comes out 5.2% better per character, close to the 6.4% on Shakespeare. The same 256 merges stretch further on Malay (2.15 characters per token against 1.88), and looking at them shows why: the regular affixes became tokens (` ber`, ` ter`, ` peng`, ` meng`, ` mem`, `kan`, `nya`), along with common words like ` merupakan` and ` daripada`. The BPE model overfits a lot more here than on Shakespeare (0.76 nats per token between train and validation, against 0.47), which makes sense: each validation article brings names, places and dates the training articles never had. Its last step scored 2.126, a little worse than the picked step 4,500 at 2.124. It's the first time I've seen the last step lose, though by far less than the seed noise. I wouldn't compare 2.240 with Shakespeare's 2.327 to say which language is easier, because the texts also differ in vocabulary size and in being encyclopedia prose rather than verse. The BPE sample is mostly real Malay words; the character model makes up more of its own, and neither makes sense. Everything is in `results/malay_eval.txt` and the two training logs.
+
+**Tests.** New `tests/test_prepare_malay.py` (26 tests, no network: the fetch is replaced). Cleaning keeps only the prose of an article shaped like a real one (lead paragraph with a stripped template, heading, short line, list item, a Jawi paragraph, then references); every end section stops it, even with stray spaces, but the same word inside a sentence doesn't; dashes, curly quotes, minus signs and no-break spaces become ASCII; empty and comma-led brackets are tidied; one non-ASCII character drops a paragraph; the output is printable ASCII and cleaning it again changes nothing. Page offsets are evenly spaced, never overlap and never run off the end. The corpus builder interleaves pages, skips empty ones, stops at an article boundary and never goes past the target. The fetcher asks for the right rows and retries once on a dropped connection, then gives up. And `main` with a fake dump writes the expected text, which `load_dataset`, `split_text` and the character tokenizer read back, and refuses to write a text much shorter than asked. All 249 tests pass, up from 223.
+
+**Next.** Put the Malay BPE model in the browser demo. `export_web.py` already handles BPE checkpoints, but the page's wording is all about Shakespeare, so it needs the dataset's name and description to come from the checkpoint or a flag.
+
 ## 2026-12-01: A top-p slider in the browser demo and the Gradio app
 
 **Why.** Yesterday top-p went into `generate()` and `sample.py`, but most people only ever meet this model through the demo page, and there it still only had temperature. The demo's whole point is showing the probabilities, and top-p is easiest to understand by watching it: drag a slider and see which guesses get thrown away at this step.

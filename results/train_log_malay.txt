@@ -1,0 +1,22 @@
+dataset: 1,095,947 chars -> 1,095,947 tokens (1.00 chars/token) | vocab size: 95 | tokenizer: char | device: cpu
+model: 0.82M parameters | config: small
+random-guess loss would be ln(95) = 4.5539
+step     0 | train loss 4.6053 | val loss 4.6061 | 0.1 min
+step   500 | train loss 1.9839 | val loss 2.0123 | 1.7 min | grad norm 0.82
+step  1000 | train loss 1.7390 | val loss 1.8126 | 3.3 min | grad norm 0.98
+step  1500 | train loss 1.6366 | val loss 1.7173 | 4.9 min | grad norm 0.97
+step  2000 | train loss 1.5473 | val loss 1.6790 | 6.6 min | grad norm 0.94
+step  2500 | train loss 1.5153 | val loss 1.6282 | 8.3 min | grad norm 0.90
+step  3000 | train loss 1.4634 | val loss 1.6072 | 9.9 min | grad norm 0.87
+step  3500 | train loss 1.4322 | val loss 1.5895 | 11.5 min | grad norm 0.85
+step  4000 | train loss 1.4087 | val loss 1.5826 | 13.0 min | grad norm 0.82
+step  4500 | train loss 1.4020 | val loss 1.5541 | 14.6 min | grad norm 0.80
+step  5000 | train loss 1.3851 | val loss 1.5390 | 16.3 min | grad norm 0.78
+
+done in 16.3 min | best val loss 1.5390 (step 5000)
+checkpoint saved to checkpoints/malay/ckpt.pt | last step saved to checkpoints/malay/final.pt
+full validation split (109,595 chars): last step 5000 2.240 bits/char (loss 1.5525) | ckpt.pt is the same step
+
+--- sample ---
+
+PELRASEH KNRAARIAL dari lain, iaitu pada apat ini tindak yang kesemua bercakap menentang biasa sebagai watak sumber yang merupakan siaran penghidupan aduan angkup. Perbadan ister (terhadap lumbuh, dan lalu lebih tiga dari 2007, semua oleh bapan penyolisi drama pengguna kali sebagai bahan jenis hitam Adrik Mat dicakapi. Mohor negeri setiap sehingga 193 Oktober 16 Oktober 1953) juga telah memperontai perluan yang membina kednaa dan pengindu air sebagai pengujian dan gambarannya daripada kerana kepada masyarakat diri, kemidah kedungannya akan dan mengundai Megeri Sarja berikut serta terutamanya 

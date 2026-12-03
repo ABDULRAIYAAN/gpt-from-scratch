@@ -1,0 +1,41 @@
+Malay Wikipedia (prepare_malay.py with its defaults), small config, 5,000 steps, constant learning rate, seed 1337, 2-core CPU
+
+$ python prepare_malay.py
+wrote data/malay.txt: 1,095,947 characters, 401 articles, 95 distinct characters
+sha256 f33f5a2fde03e0408db6156aa90cfb4cfd6b7c6729f9f6dd8bf0dcbaa754f1a1
+
+$ python train.py --config small --data data/malay.txt --out checkpoints/malay --max-iters 5000 --eval-interval 500
+$ python train.py --config small --data data/malay.txt --out checkpoints/malay_bpe --tokenizer bpe --max-iters 5000 --eval-interval 500
+(run side by side, one CPU thread each; logs in train_log_malay.txt and train_log_malay_bpe.txt)
+
+$ python evaluate.py --data data/malay.txt checkpoints/malay/ckpt.pt checkpoints/malay_bpe/final.pt checkpoints/malay_bpe/ckpt.pt
+validation split: 109,595 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/malay/ckpt.pt` | char | 95 | 824,415 | 109,594 | 1.00 | 64 | 1.5525 | 2.240 | **2.240** |
+| `checkpoints/malay_bpe/final.pt` | bpe | 512 | 931,584 | 50,866 | 2.15 | 138 | 3.1744 | 4.580 | **2.126** |
+| `checkpoints/malay_bpe/ckpt.pt` | bpe | 512 | 931,584 | 50,866 | 2.15 | 138 | 3.1715 | 4.576 | **2.124** |
+
+BPE merges learned from the Malay training text (first 20, then the 15 longest tokens):
+['an', 'er', ' d', 'en', ' m', 'la', 'ar', ' p', 'ang', ' s', ' b', 'at', ' k', 'in', 'ah', ' t', 'un', 'kan', 'ad', 'em']
+[' dalam', ' tahun', ' telah', ' tidak', 'upakan', ' dengan', ' kepada', ' adalah', ' beliau', 'gunakan', ' bahawa', ' sebagai', ' menjadi', ' daripada', ' merupakan']
+affixes that became tokens: ' ber', ' ter', ' per', ' pen', ' peng', ' men', ' mem', ' meng', 'kan', 'nya', 'an'
+
+Samples (about 600 characters each):
+
+== python sample.py --ckpt checkpoints/malay/ckpt.pt --prompt 'Kuala Lumpur ialah' --temperature 0.8 --tokens 600 --seed 1337 --kv-cache
+loaded checkpoint from step 5000 (val loss 1.5390)
+
+Kuala Lumpur ialah telah menbur pelbagai penumpuran kemudian di sebagai satu minda boleh menyatakan juta 1, pengeluaran penyaian dan mendapati pengaringan mereka dalam di sebuah cara dari lain bagi peranan tidak mengumumkan sama payu astrori menghadapi maklumat dan dibenarkan dalam penyu asas bagi apabila Chars sebagai pengurusan pertama dan Kereta Burhan.
+
+Muzak Selatan di dalam kawasan yang amarinya.
+Sebanyak buku serta sewaktu pada 1996 alaman terbukti untuk melalui jemula seseorang pertama pendidikan pengeluaran dan sendiri ketika penombangan hanya mereka pertama yang metika ada pengusaha api gital sejarah 
+
+== python sample.py --ckpt checkpoints/malay_bpe/final.pt --prompt 'Kuala Lumpur ialah' --temperature 0.8 --tokens 280 --seed 1337 --kv-cache
+loaded checkpoint from step 5000 (val loss 3.1835)
+
+Kuala Lumpur ialah sekolah ini banyak kapal pengangkutan. Kemudian, saiz panjang itu mendapat sebuah syarikat membuktikan pembinaan nama pihak penutur serangan yang terdiri daripada empat pantai yang paling banyak di hadapan, kelasannya Armada Li-Koyakum, di mana ia menjadikan idea yang sebegini dan mencari pada 28 November 1947.
+Seorang pencipta siasatan tersebutnya, Siti Amerika Syarikat yang menjadi pengaruh Luar Kilotak 63 Disember 2007. Setiausaha Kerajaan PKB Watzergam bersama beliau yang mampu mendapatkan Yoyasan kerana kapal negara pada 26 Jun 2008 untuk menerima 9792.
+Kabupat digunakan dengan kapal tersebut 55 spesies sesawang
+

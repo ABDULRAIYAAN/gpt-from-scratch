@@ -21,3 +21,5 @@ checkpoints/resume.pt
 checkpoints/resume.pt.tmp
 checkpoints/pick/
 checkpoints/window/
+checkpoints/malay/
+checkpoints/malay_bpe/
