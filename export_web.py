@@ -5,12 +5,15 @@ The page embeds the weights as float16 and the tokenizer state, and runs
 the model in JavaScript (web/engine.js, with web/tokenizer.js), so it works
 as a static site: open it locally or host the docs/ folder on GitHub Pages.
 Character-level and BPE checkpoints both work, and the page's wording and spec
-table are filled in for whichever one it is (characters or tokens).
+table are filled in for whichever one it is (characters or tokens). --page picks
+the language and wording (wording.py): English for Shakespeare, or Bahasa Melayu
+for a model trained on prepare_malay.py's text.
 
 Usage:
     python export_web.py
     python export_web.py --ckpt checkpoints/ckpt.pt --out docs/index.html
     python export_web.py --ckpt checkpoints/bpe/ckpt.pt --out docs/bpe.html
+    python export_web.py --page malay --ckpt checkpoints/malay_bpe/ckpt.pt --out docs/malay.html
 """
 
 import argparse
@@ -26,17 +29,12 @@ from data import DEFAULT_PATH, load_dataset, split_text
 from evaluate import evaluate_text
 from model import GPT, GPTConfig
 from tokenizer import load_tokenizer
+from wording import PAGES, PageFacts, fields
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMMITTED_CKPT = os.path.join(HERE, "checkpoints", "ckpt.pt")
 # The committed checkpoint was saved before train.py recorded how long it trained and on what.
 COMMITTED_TRAINING = "5,000 steps, 10 min, 2-core CPU"
-
-# Reference numbers the page compares against (see the README's results tables).
-BIGRAM_VAL_LOSS = 2.49        # bigram.py, nats per character
-CHAR_BITS_PER_CHAR = 2.327    # character model, evaluate.py on the full validation split
-GPT3_PARAMS = 175e9
-NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
 
 
 def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dict:
@@ -78,73 +76,32 @@ def training_summary(ckpt: dict) -> str:
     return ", ".join(parts)
 
 
-def page_text(model: GPT, tok_state: dict, ckpt: dict, training: str, val_stats: dict | None) -> dict:
+def page_text(model: GPT, tok_state: dict, ckpt: dict, training: str, val_stats: dict | None,
+              page: str = "shakespeare", prompt: str | None = None) -> dict:
     """The page's wording and spec table for this checkpoint, keyed by template placeholder.
 
-    The character model's text is exactly what the page always said; a BPE model talks
-    about tokens instead, and gets its context in characters and its bits per character
-    from val_stats (evaluate_text on the validation split) when the dataset is available.
+    The numbers come from the model and checkpoint; the words come from wording.py's page
+    (English for Shakespeare, Bahasa Melayu for Malay Wikipedia). A BPE model talks about
+    tokens instead of characters, and gets its context in characters and its bits per
+    character from val_stats (evaluate_text on the validation split) when the text is there.
     """
     cfg = model.config
     bpe = tok_state["type"] == "bpe"
-    unit = "token" if bpe else "character"
-    T, V = cfg.block_size, cfg.vocab_size
-    n_params = model.num_params()
-    approx_chars = f"about {round(T * val_stats['chars_per_token'])} characters" if bpe and val_stats else None
-
-    if bpe:
-        n_merges = len(tok_state["merges"])
-        lede = ("Give it the start of a scene and it writes the rest, one token at a time: "
-                "a token is a common piece of text, such as \u201c the\u201d or \u201cing\u201d. "
-                "Watch which tokens it is weighing up, and which earlier tokens it is paying "
-                "attention to, or pick the next token yourself.")
-        window = f"The {T} tokens it can see" + (f", {approx_chars}" if approx_chars else "") + "."
-        memory = f"{T} tokens" + (f" ({approx_chars})" if approx_chars else "")
-        vocab_note = (f"<strong>Reads bytes:</strong> it can take in any text, emoji included, but "
-                      f"it only ever saw the characters in the plays, so it rarely writes anything else.")
-        each_step = (f"Each step, the model looks at the last {T} tokens and scores all {V:,} tokens it knows: "
-                     f"the 256 possible bytes, plus {n_merges} pieces such as \u201c the\u201d that byte-pair "
-                     f"encoding learned by merging the most common pairs in the plays.")
-    else:
-        lede = ("Give it the start of a scene and it writes the rest, one character at a time. "
-                "Watch which letters it is weighing up, and which earlier characters it is paying "
-                "attention to, or pick the next letter yourself.")
-        window = f"The {T} characters it can see."
-        memory = f"{T} characters"
-        vocab_note = (f"<strong>Only knows {V} characters:</strong> most digits, symbols like @ # + / "
-                      f"and emoji are dropped.")
-        each_step = f"Each step, the model looks at the last {T} characters and scores all {V} characters it knows."
-
-    specs = [
-        ("Parameters", f"{n_params:,}"),
-        ("Architecture", f"{cfg.n_layer} layers, {cfg.n_head} heads, {cfg.n_embd}-wide"),
-        ("Context", f"{T} tokens, ~{round(T * val_stats['chars_per_token'])} characters"
-         if bpe and val_stats else f"{T} {unit}s"),
-        ("Vocabulary", f"{V:,} {unit}s"),
-        ("Training text", "1.1M characters"),
-        ("Training", training),
-    ]
-    if bpe:
-        specs.append(("Validation loss", f"{ckpt['val_loss']:.2f} per token"))
-        if val_stats:
-            specs.append(("Bits per character", f"{val_stats['bits_per_char']:.2f} (characters {CHAR_BITS_PER_CHAR:.2f})"))
-    else:
-        specs.append(("Validation loss", f"{ckpt['val_loss']:.2f} (bigram {BIGRAM_VAL_LOSS:.2f})"))
-
-    return {
-        "unit": unit,
-        "lede": lede,
-        "main_attr": ' class="tokens"' if bpe else "",
-        "next_button": "Next token" if bpe else "Next letter",
-        "lens_sub": (f"{window} Brighter means it paid more attention to that {unit} for this guess, "
-                     f"averaged over all {cfg.n_layer * cfg.n_head} attention heads."),
-        "gpt3_ratio": f"{round(GPT3_PARAMS / n_params, -3):,.0f}",
-        "memory": memory,
-        "vocab_note": vocab_note,
-        "each_step": each_step,
-        "n_blocks": NUMBER_WORDS[cfg.n_layer] if cfg.n_layer < len(NUMBER_WORDS) else str(cfg.n_layer),
-        "specs": "\n".join(f"        <dt>{k}</dt><dd>{v}</dd>" for k, v in specs),
-    }
+    facts = PageFacts(
+        bpe=bpe,
+        block_size=cfg.block_size,
+        vocab_size=cfg.vocab_size,
+        n_merges=len(tok_state["merges"]) if bpe else 0,
+        n_params=model.num_params(),
+        n_layer=cfg.n_layer, n_head=cfg.n_head, n_embd=cfg.n_embd,
+        val_loss=ckpt["val_loss"],
+        step=ckpt["step"],
+        training=training,
+        prompt=PAGES[page].prompt if prompt is None else prompt,
+        chars_per_token=val_stats["chars_per_token"] if val_stats else None,
+        bits_per_char=val_stats["bits_per_char"] if val_stats else None,
+    )
+    return fields(page, facts)
 
 
 def fill_template(page: str, fields: dict) -> str:
@@ -160,13 +117,20 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--ckpt", default=COMMITTED_CKPT)
     p.add_argument("--out", default=os.path.join(HERE, "docs", "index.html"))
-    p.add_argument("--prompt", default="ROMEO:\n", help="prompt for the sample shown on load")
+    p.add_argument("--page", choices=PAGES.keys(), default="shakespeare",
+                   help="the page's language and wording: shakespeare (English) or malay (Bahasa Melayu)")
+    p.add_argument("--prompt", default=None,
+                   help="prompt for the sample shown on load (default: the page's, e.g. ROMEO:)")
     p.add_argument("--seed", type=int, default=11)
-    p.add_argument("--data", default=DEFAULT_PATH, help="training text, for a BPE model's bits per character")
+    p.add_argument("--data", default=None,
+                   help="training text, for a BPE model's bits per character (default: the page's)")
     p.add_argument("--training", default=None,
                    help='the spec table\'s training row, e.g. "5,000 steps, 10 min, 2-core CPU" '
                         "(default: built from what train.py saved in the checkpoint)")
     args = p.parse_args()
+    page_spec = PAGES[args.page]
+    prompt = page_spec.prompt if args.prompt is None else args.prompt
+    data_path = args.data or (os.path.join(HERE, page_spec.data) if page_spec.data else DEFAULT_PATH)
 
     ckpt = torch.load(args.ckpt, map_location="cpu")
     tok = load_tokenizer(ckpt)  # also handles checkpoints that only stored the character list
@@ -182,20 +146,19 @@ def main():
     # (fused sa.qkv.weight) even when the checkpoint was saved in the old one.
     weights = weights_blob(model, tok.state(), ckpt["step"], ckpt["val_loss"])
 
-    # Sample shown before the visitor presses Write, ending on a complete speech.
-    # Both tokenizers decode back to exactly the prompt, so slicing it off by length works.
-    idx = torch.tensor([tok.encode(args.prompt)], dtype=torch.long)
-    text = tok.decode(model.generate(idx, 420, temperature=0.8)[0].tolist())[len(args.prompt):]
-    if "\n\n" in text:
-        text = text[: text.rindex("\n\n")]
-    sample = {"prompt": args.prompt, "text": text}
+    # Sample shown before the visitor presses Write, ending on a complete speech (or, for
+    # prose, a complete sentence). Both tokenizers decode back to exactly the prompt, so
+    # slicing it off by length works.
+    idx = torch.tensor([tok.encode(prompt)], dtype=torch.long)
+    text = tok.decode(model.generate(idx, 420, temperature=0.8)[0].tolist())[len(prompt):]
+    sample = {"prompt": prompt, "text": page_spec.trim_sample(text)}
 
     # A BPE page states its context in characters and its bits per character, measured on
     # the validation split. Skipped (with a note) if the text can't be read or downloaded.
     val_stats = None
     if tok.state()["type"] == "bpe":
         try:
-            val_stats = evaluate_text(model, tok, split_text(load_dataset(args.data))[1])
+            val_stats = evaluate_text(model, tok, split_text(load_dataset(data_path))[1])
             print(f"validation split: {val_stats['chars_per_token']:.2f} chars/token, "
                   f"{val_stats['bits_per_char']:.3f} bits/char")
         except OSError as e:
@@ -204,7 +167,7 @@ def main():
     if training is None:
         old = "minutes" not in ckpt and os.path.abspath(args.ckpt) == COMMITTED_CKPT
         training = COMMITTED_TRAINING if old else training_summary(ckpt)
-    text_fields = page_text(model, tok.state(), ckpt, training, val_stats)
+    text_fields = page_text(model, tok.state(), ckpt, training, val_stats, args.page, prompt)
 
     def embed(obj):
         return json.dumps(obj).replace("</", "<\\/")

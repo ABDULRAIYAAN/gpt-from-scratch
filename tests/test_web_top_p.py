@@ -145,7 +145,7 @@ def test_engine_without_top_p_draws_as_before(tmp_path):
 
 def test_page_has_a_top_p_control_that_starts_off():
     assert '<input type="range" id="top-p" min="0.5" max="1" step="0.05" value="1">' in TEMPLATE
-    assert '<output id="top-p-out" for="top-p">off</output>' in TEMPLATE
+    assert '<output id="top-p-out" for="top-p">{{off}}</output>' in TEMPLATE  # "off" in the page's language
     # every draw the page makes passes the slider's value, and nothing else calls pick()
     assert TEMPLATE.count("sess.pick(") == TEMPLATE.count("sess.pick(temperature(), 0, Math.random, topP())") == 2
 

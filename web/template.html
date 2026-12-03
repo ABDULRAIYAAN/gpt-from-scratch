@@ -1,14 +1,14 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tiny Shakespeare GPT</title>
-<meta name="description" content="A small GPT language model built from scratch in PyTorch and trained on Shakespeare's plays. It runs in your browser and shows its next-{{unit}} guesses and attention as it writes.">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
 <meta name="author" content="Abdul Raiyaan">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Tiny Shakespeare GPT">
-<meta property="og:description" content="A GPT built from scratch, running live in your browser. Watch what it guesses and where it looks as it writes a Shakespeare scene.">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{og_description}}">
 <meta property="og:image" content="https://raiyaan-eight.vercel.app/gpt/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -138,29 +138,23 @@ footer { border-top: 1px solid var(--rule); padding-top: 18px; display: flex; ju
 <body>
 <div class="wrap">
   <header>
-    <span class="kicker">A Transformer language model, built from scratch</span>
-    <h1>Tiny Shakespeare GPT</h1>
-    <p class="lede">{{lede}} The model runs on your device, so nothing you type leaves this page.</p>
+    <span class="kicker">{{kicker}}</span>
+    <h1>{{title}}</h1>
+    <p class="lede">{{lede}}</p>
   </header>
 
   <main{{main_attr}}>
     <form class="controls" id="controls" autocomplete="off">
       <div class="field">
-        <label class="label" for="prompt">Opening lines</label>
-        <textarea id="prompt" spellcheck="false">ROMEO:
-</textarea>
-        <div class="chips" role="group" aria-label="Example openings">
-          <button type="button" class="chip" data-prompt="ROMEO:&#10;">ROMEO:</button>
-          <button type="button" class="chip" data-prompt="JULIET:&#10;O ">JULIET: O</button>
-          <button type="button" class="chip" data-prompt="KING RICHARD III:&#10;">KING RICHARD III:</button>
-          <button type="button" class="chip" data-prompt="First Citizen:&#10;Before we proceed any further, hear me speak.&#10;&#10;All:&#10;">First Citizen:</button>
-          <button type="button" class="chip" data-prompt="What is the capital of France?">Ask a question</button>
-          <button type="button" class="chip" data-prompt="">Blank page</button>
+        <label class="label" for="prompt">{{prompt_label}}</label>
+        <textarea id="prompt" spellcheck="false">{{prompt}}</textarea>
+        <div class="chips" role="group" aria-label="{{chips_label}}">
+{{chips}}
         </div>
       </div>
 
       <div class="field">
-        <span class="label" id="len-label">Length <output id="len-out">600 characters</output></span>
+        <span class="label" id="len-label">{{length_label}} <output id="len-out">600 {{chars}}</output></span>
         <div class="seg four" role="group" aria-labelledby="len-label" id="len">
           <button type="button" data-len="300" aria-pressed="false">300</button>
           <button type="button" data-len="600" aria-pressed="true">600</button>
@@ -170,86 +164,85 @@ footer { border-top: 1px solid var(--rule); padding-top: 18px; display: flex; ju
       </div>
 
       <div class="field">
-        <span class="label" id="speed-label">Speed</span>
+        <span class="label" id="speed-label">{{speed_label}}</span>
         <div class="seg three" role="group" aria-labelledby="speed-label" id="speed">
-          <button type="button" data-speed="slow" aria-pressed="false">Slow</button>
-          <button type="button" data-speed="normal" aria-pressed="true">Normal</button>
-          <button type="button" data-speed="fast" aria-pressed="false">Fast</button>
+          <button type="button" data-speed="slow" aria-pressed="false">{{slow}}</button>
+          <button type="button" data-speed="normal" aria-pressed="true">{{normal}}</button>
+          <button type="button" data-speed="fast" aria-pressed="false">{{fast}}</button>
         </div>
       </div>
 
       <div class="field">
-        <label class="label" for="temp">Temperature <output id="temp-out" for="temp">0.8</output></label>
+        <label class="label" for="temp">{{temp_label}} <output id="temp-out" for="temp">0.8</output></label>
         <input type="range" id="temp" min="0.3" max="1.5" step="0.1" value="0.8">
-        <p class="hint">Drag it and watch the bars on the right. Low makes the top guess dominate; high spreads the odds.</p>
+        <p class="hint">{{temp_hint}}</p>
       </div>
 
       <div class="field">
-        <label class="label" for="top-p">Top-p <output id="top-p-out" for="top-p">off</output></label>
+        <label class="label" for="top-p">Top-p <output id="top-p-out" for="top-p">{{off}}</output></label>
         <input type="range" id="top-p" min="0.5" max="1" step="0.05" value="1">
-        <p class="hint">Keeps only the likeliest guesses that together hold this share of the odds, and never picks the rest. How many survive changes every step.</p>
+        <p class="hint">{{top_p_hint}}</p>
       </div>
 
       <div class="actions">
-        <button type="submit" class="write" id="write">Write the scene</button>
+        <button type="submit" class="write" id="write">{{write_button}}</button>
         <button type="button" id="one">{{next_button}}</button>
-        <button type="button" id="stop" disabled>Stop</button>
-        <button type="button" id="copy">Copy text</button>
-        <button type="button" id="clear">Start over</button>
+        <button type="button" id="stop" disabled>{{stop}}</button>
+        <button type="button" id="copy">{{copy}}</button>
+        <button type="button" id="clear">{{start_over}}</button>
       </div>
       <p class="warn" id="warn" aria-live="polite"></p>
     </form>
 
-    <section class="sheet" aria-label="Generated script">
+    <section class="sheet" aria-label="{{sheet_label}}">
       <div class="sheet-head">
-        <span id="sheet-title">Sample from this model, opening ROMEO:</span>
-        <span class="status" id="status" aria-live="polite">Loading model</span>
+        <span id="sheet-title">{{sheet_title}}</span>
+        <span class="status" id="status" aria-live="polite">{{loading}}</span>
       </div>
       <div class="script" id="script"></div>
     </section>
 
-    <aside class="notes" aria-label="What the model is doing">
+    <aside class="notes" aria-label="{{notes_label}}">
       <section class="panel">
-        <h2>What comes next?</h2>
-        <p class="sub" id="cand-sub">The model's top guesses for the next {{unit}}, at temperature 0.8. Click one to choose it yourself.</p>
+        <h2>{{cands_heading}}</h2>
+        <p class="sub" id="cand-sub">{{cand_sub}}</p>
         <div class="cands" id="cands"></div>
       </section>
       <section class="panel">
-        <h2>Where it is looking</h2>
+        <h2>{{lens_heading}}</h2>
         <p class="sub">{{lens_sub}}</p>
         <div class="lens" id="lens" aria-hidden="true"></div>
-        <div class="scale"><span>less</span><i></i><span>more</span></div>
+        <div class="scale"><span>{{less}}</span><i></i><span>{{more}}</span></div>
       </section>
     </aside>
   </main>
 
   <section class="about">
     <div>
-      <h2>Is it like ChatGPT?</h2>
-      <p>No. It uses the same core idea, a Transformer that predicts what comes next, but it is about {{gpt3_ratio}} times smaller than GPT-3 and only ever read Shakespeare. It was never taught to chat, so it treats a question as the start of a script. Try "Ask a question" to see.</p>
+      <h2>{{chat_heading}}</h2>
+      <p>{{chat_answer}}</p>
       <ul>
-        <li><strong>Can:</strong> keep the format of a play, invent speakers, spell most words, keep the rhythm of verse.</li>
-        <li><strong>Cannot:</strong> answer questions, follow instructions, write about a topic you choose, make sense across lines, or remember more than {{memory}}.</li>
+        <li>{{can}}</li>
+        <li>{{cannot}}</li>
         <li>{{vocab_note}}</li>
       </ul>
     </div>
     <div>
-      <h2>How it writes</h2>
-      <p>{{each_step}} Softmax turns the scores into the probabilities in the bars, and it picks one at random in proportion to them.</p>
-      <p>Inside, {{n_blocks}} Transformer blocks let every {{unit}} attend to the {{unit}}s before it. The attention strip shows where it looked for the current guess. It has no idea what any word means, so it writes things that sound right but rarely make sense.</p>
+      <h2>{{how_heading}}</h2>
+      <p>{{each_step}}</p>
+      <p>{{inside}}</p>
     </div>
     <div>
-      <h2>The model</h2>
+      <h2>{{model_heading}}</h2>
       <dl class="specs">
 {{specs}}
-        <dt>Saved at</dt><dd id="ckpt-step">step 4,500</dd>
+        <dt>{{saved_at}}</dt><dd id="ckpt-step">{{saved_step}}</dd>
       </dl>
     </div>
   </section>
 
   <footer>
-    <span>Built from scratch in PyTorch by <a href="https://raiyaan-eight.vercel.app/">Abdul Raiyaan</a> · <a href="https://github.com/ABDULRAIYAAN/gpt-from-scratch">Source on GitHub</a></span>
-    <span>Built by following Andrej Karpathy's YouTube lecture <a href="https://youtu.be/kCc8FmEb1nY">Let's build GPT</a>, based on <a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a></span>
+{{footer}}
   </footer>
 </div>
 
@@ -265,7 +258,10 @@ __ENGINE__
   const scriptEl = $('script'), statusEl = $('status'), warnEl = $('warn'), candsEl = $('cands'), lensEl = $('lens');
   const writeBtn = $('write'), stopBtn = $('stop'), oneBtn = $('one');
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const SPEAKER = /^[A-Z][A-Za-z' ]{0,40}:$/;
+  // Every word the script shows, in the page's language (export_web.py fills this in).
+  const UI = {{ui}};
+  // Speaker names ("ROMEO:") get their own style, on pages whose text is a play.
+  const SPEAKER = UI.speakers ? /^[A-Z][A-Za-z' ]{0,40}:$/ : null;
   const SPEEDS = { slow: { every: 7, per: 1 }, normal: { every: 1, per: 1 }, fast: { every: 1, per: 6 } };
   const N_CANDS = 8, WINDOW = 64;
 
@@ -276,7 +272,7 @@ __ENGINE__
   // ---------- script renderer ----------
   let lineEl = null;
   function newLine() { lineEl = document.createElement('div'); lineEl.className = 'line'; scriptEl.appendChild(lineEl); }
-  function finishLine() { if (lineEl && SPEAKER.test(lineEl.textContent.trim())) lineEl.classList.add('speaker'); }
+  function finishLine() { if (lineEl && SPEAKER && SPEAKER.test(lineEl.textContent.trim())) lineEl.classList.add('speaker'); }
   function clearScript() { scriptEl.textContent = ''; plain = ''; written = 0; newLine(); }
   // kind: 'static' (plain text), 'prompt', 'c' (generated, fades in), 'chosen' (picked by the visitor)
   function append(text, kind) {
@@ -301,10 +297,10 @@ __ENGINE__
   // A token is one character for the character model and a few for BPE (" the", "ing").
   // Inside a longer token, show spaces and newlines with visible marks.
   function visible(t) { return t.length > 1 ? t.replace(/ /g, '·').replace(/\n/g, '↵') : t; }
-  function tokenName(t) { return t === '\n' ? 'newline' : t === ' ' ? 'space' : visible(t); }
+  function tokenName(t) { return t === '\n' ? UI.newline : t === ' ' ? UI.space : visible(t); }
   function charLabel(c) {
-    if (c === '\n') return '<span>newline</span>';
-    if (c === ' ') return '<span>space</span>';
+    if (c === '\n') return '<span>' + UI.newline + '</span>';
+    if (c === ' ') return '<span>' + UI.space + '</span>';
     return '<span class="glyph">' + visible(c).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
   }
   // Add the token the model just wrote to the sheet. The stream decoder holds back the
@@ -329,7 +325,7 @@ __ENGINE__
   function topP() { return Number($('top-p').value); }
   // How the sheet title and the guesses panel describe the sampling settings.
   function settingsText() {
-    return 'temperature ' + temperature().toFixed(1) + (topP() < 1 ? ', top-p ' + topP().toFixed(2) : '');
+    return UI.temperature + ' ' + temperature().toFixed(1) + (topP() < 1 ? ', top-p ' + topP().toFixed(2) : '');
   }
 
   function renderNotes(pickedId) {
@@ -346,11 +342,11 @@ __ENGINE__
       row.querySelector('.ch').innerHTML = charLabel(gpt.piece(id));
       row.querySelector('.bar').style.width = (100 * p[id] / top).toFixed(1) + '%';
       const pct = p[id] * 100;
-      row.querySelector('.pct').textContent = cut ? 'cut' : pct >= 10 ? pct.toFixed(0) + '%' : pct >= 1 ? pct.toFixed(1) + '%' : '<1%';
+      row.querySelector('.pct').textContent = cut ? UI.cut : pct >= 10 ? pct.toFixed(0) + '%' : pct >= 1 ? pct.toFixed(1) + '%' : '<1%';
       row.classList.toggle('cut', cut);
       row.classList.toggle('picked', id === pickedId);
       row.disabled = running;
-      row.setAttribute('aria-label', 'Choose ' + tokenName(gpt.piece(id)) + (cut ? ', cut by top-p' : ', ' + pct.toFixed(1) + ' percent'));
+      row.setAttribute('aria-label', UI.choose + ' ' + tokenName(gpt.piece(id)) + ', ' + (cut ? UI.cutByTopP : pct.toFixed(1) + ' ' + UI.percent));
     });
     const { ids, weights } = sess.attention();
     let mx = 0; for (const w of weights) if (w > mx) mx = w;
@@ -376,7 +372,7 @@ __ENGINE__
     if (showOnSheet) {
       clearScript();
       append(gpt.decode(promptIds()), 'prompt');
-      $('sheet-title').textContent = 'Written just now, ' + settingsText();
+      $('sheet-title').textContent = UI.writtenNow + ' ' + settingsText();
     }
   }
   let sheetLive = false; // true once the sheet shows the current session
@@ -389,7 +385,7 @@ __ENGINE__
     write(id, 'chosen');
     renderNotes(-1);
     const t = gpt.piece(id);
-    setStatus('You chose ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
+    setStatus(UI.youChose + ' ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
   }
 
   // ---------- controls ----------
@@ -397,7 +393,7 @@ __ENGINE__
     if (!gpt) return;
     running = false;
     const bad = gpt.unknown($('prompt').value);
-    warnEl.textContent = bad.length ? 'Left out characters it never saw in training: ' + bad.map(c => c === '\t' ? 'tab' : c).join(' ') : '';
+    warnEl.textContent = bad.length ? UI.leftOut + ' ' + bad.map(c => c === '\t' ? UI.tab : c).join(' ') : '';
     sheetLive = false;
     startSession(false);
     renderNotes(-1);
@@ -408,7 +404,7 @@ __ENGINE__
   $('len').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     length = Number(b.dataset.len);
     $('len').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-    $('len-out').textContent = length + ' characters';
+    $('len-out').textContent = length + ' ' + UI.chars;
   }));
   $('speed').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     speed = b.dataset.speed;
@@ -416,20 +412,20 @@ __ENGINE__
   }));
   function onSamplingChange() {
     $('temp-out').textContent = temperature().toFixed(1);
-    $('top-p-out').textContent = topP() < 1 ? topP().toFixed(2) : 'off';
-    $('cand-sub').textContent = 'The model’s top guesses for the next {{unit}}, at ' + settingsText() + '. Click one to choose it yourself.';
+    $('top-p-out').textContent = topP() < 1 ? topP().toFixed(2) : UI.off;
+    $('cand-sub').textContent = UI.candSub.replace('{settings}', settingsText());
     if (!running) renderNotes(-1);
   }
   $('temp').addEventListener('input', onSamplingChange);
   $('top-p').addEventListener('input', onSamplingChange);
   $('copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(plain); setStatus('Copied to clipboard'); }
-    catch (e) { setStatus('Copy was blocked. Select the text and copy it by hand.'); }
+    try { await navigator.clipboard.writeText(plain); setStatus(UI.copied); }
+    catch (e) { setStatus(UI.copyBlocked); }
   });
   $('clear').addEventListener('click', () => {
     if (!gpt) return;
     running = false; sheetLive = false;
-    startSession(true); sheetLive = true; renderNotes(-1); setControls(); setStatus('Ready');
+    startSession(true); sheetLive = true; renderNotes(-1); setControls(); setStatus(UI.ready);
   });
   stopBtn.addEventListener('click', () => { running = false; });
   oneBtn.addEventListener('click', () => {
@@ -440,7 +436,7 @@ __ENGINE__
     write(id, 'c');
     renderNotes(-1);
     const t = gpt.piece(id);
-    setStatus('Added ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
+    setStatus(UI.added + ' ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
   });
 
   function setControls() {
@@ -457,7 +453,7 @@ __ENGINE__
     let frame = 0;
     const startCount = written;
     function tick() {
-      if (!running) return finish('Stopped at ' + (written - startCount) + ' characters');
+      if (!running) return finish(UI.stoppedAt.replace('{n}', written - startCount));
       const s = SPEEDS[speed];
       if (frame++ % s.every === 0) {
         const n = reduceMotion ? Math.max(s.per, 20) : s.per;
@@ -468,8 +464,8 @@ __ENGINE__
           write(id, 'c');
         }
         renderNotes(-1);
-        setStatus('Writing ' + (written - startCount) + ' / ' + length);
-        if (written - startCount >= length) return finish(length + ' characters written');
+        setStatus(UI.writing + ' ' + (written - startCount) + ' / ' + length);
+        if (written - startCount >= length) return finish(UI.done.replace('{n}', length));
       }
       requestAnimationFrame(tick);
     }
@@ -483,12 +479,12 @@ __ENGINE__
   setTimeout(() => {
     try {
       gpt = createGPT(JSON.parse($('weights').textContent));
-      $('ckpt-step').textContent = 'step ' + gpt.step.toLocaleString('en-US');
+      $('ckpt-step').textContent = UI.step + ' ' + gpt.step.toLocaleString('en-US');
       onPromptChange();
       setControls();
-      setStatus('Model ready');
+      setStatus(UI.modelReady);
     } catch (err) {
-      setStatus('The model could not load. Reload the page to try again.');
+      setStatus(UI.loadFailed);
       writeBtn.disabled = true; oneBtn.disabled = true;
     }
   }, 30);

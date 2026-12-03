@@ -211,7 +211,7 @@ footer { border-top: 1px solid var(--rule); padding-top: 18px; display: flex; ju
     <aside class="notes" aria-label="What the model is doing">
       <section class="panel">
         <h2>What comes next?</h2>
-        <p class="sub" id="cand-sub">The model's top guesses for the next character, at temperature 0.8. Click one to choose it yourself.</p>
+        <p class="sub" id="cand-sub">The model’s top guesses for the next character, at temperature 0.8. Click one to choose it yourself.</p>
         <div class="cands" id="cands"></div>
       </section>
       <section class="panel">
@@ -660,7 +660,10 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   const scriptEl = $('script'), statusEl = $('status'), warnEl = $('warn'), candsEl = $('cands'), lensEl = $('lens');
   const writeBtn = $('write'), stopBtn = $('stop'), oneBtn = $('one');
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const SPEAKER = /^[A-Z][A-Za-z' ]{0,40}:$/;
+  // Every word the script shows, in the page's language (export_web.py fills this in).
+  const UI = {"speakers": true, "newline": "newline", "space": "space", "tab": "tab", "temperature": "temperature", "cut": "cut", "choose": "Choose", "cutByTopP": "cut by top-p", "percent": "percent", "writtenNow": "Written just now,", "youChose": "You chose", "added": "Added", "leftOut": "Left out characters it never saw in training:", "chars": "characters", "off": "off", "candSub": "The model’s top guesses for the next character, at {settings}. Click one to choose it yourself.", "copied": "Copied to clipboard", "copyBlocked": "Copy was blocked. Select the text and copy it by hand.", "ready": "Ready", "stoppedAt": "Stopped at {n} characters", "writing": "Writing", "done": "{n} characters written", "step": "step", "modelReady": "Model ready", "loadFailed": "The model could not load. Reload the page to try again."};
+  // Speaker names ("ROMEO:") get their own style, on pages whose text is a play.
+  const SPEAKER = UI.speakers ? /^[A-Z][A-Za-z' ]{0,40}:$/ : null;
   const SPEEDS = { slow: { every: 7, per: 1 }, normal: { every: 1, per: 1 }, fast: { every: 1, per: 6 } };
   const N_CANDS = 8, WINDOW = 64;
 
@@ -671,7 +674,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   // ---------- script renderer ----------
   let lineEl = null;
   function newLine() { lineEl = document.createElement('div'); lineEl.className = 'line'; scriptEl.appendChild(lineEl); }
-  function finishLine() { if (lineEl && SPEAKER.test(lineEl.textContent.trim())) lineEl.classList.add('speaker'); }
+  function finishLine() { if (lineEl && SPEAKER && SPEAKER.test(lineEl.textContent.trim())) lineEl.classList.add('speaker'); }
   function clearScript() { scriptEl.textContent = ''; plain = ''; written = 0; newLine(); }
   // kind: 'static' (plain text), 'prompt', 'c' (generated, fades in), 'chosen' (picked by the visitor)
   function append(text, kind) {
@@ -696,10 +699,10 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   // A token is one character for the character model and a few for BPE (" the", "ing").
   // Inside a longer token, show spaces and newlines with visible marks.
   function visible(t) { return t.length > 1 ? t.replace(/ /g, '·').replace(/\n/g, '↵') : t; }
-  function tokenName(t) { return t === '\n' ? 'newline' : t === ' ' ? 'space' : visible(t); }
+  function tokenName(t) { return t === '\n' ? UI.newline : t === ' ' ? UI.space : visible(t); }
   function charLabel(c) {
-    if (c === '\n') return '<span>newline</span>';
-    if (c === ' ') return '<span>space</span>';
+    if (c === '\n') return '<span>' + UI.newline + '</span>';
+    if (c === ' ') return '<span>' + UI.space + '</span>';
     return '<span class="glyph">' + visible(c).replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span>';
   }
   // Add the token the model just wrote to the sheet. The stream decoder holds back the
@@ -724,7 +727,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   function topP() { return Number($('top-p').value); }
   // How the sheet title and the guesses panel describe the sampling settings.
   function settingsText() {
-    return 'temperature ' + temperature().toFixed(1) + (topP() < 1 ? ', top-p ' + topP().toFixed(2) : '');
+    return UI.temperature + ' ' + temperature().toFixed(1) + (topP() < 1 ? ', top-p ' + topP().toFixed(2) : '');
   }
 
   function renderNotes(pickedId) {
@@ -741,11 +744,11 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
       row.querySelector('.ch').innerHTML = charLabel(gpt.piece(id));
       row.querySelector('.bar').style.width = (100 * p[id] / top).toFixed(1) + '%';
       const pct = p[id] * 100;
-      row.querySelector('.pct').textContent = cut ? 'cut' : pct >= 10 ? pct.toFixed(0) + '%' : pct >= 1 ? pct.toFixed(1) + '%' : '<1%';
+      row.querySelector('.pct').textContent = cut ? UI.cut : pct >= 10 ? pct.toFixed(0) + '%' : pct >= 1 ? pct.toFixed(1) + '%' : '<1%';
       row.classList.toggle('cut', cut);
       row.classList.toggle('picked', id === pickedId);
       row.disabled = running;
-      row.setAttribute('aria-label', 'Choose ' + tokenName(gpt.piece(id)) + (cut ? ', cut by top-p' : ', ' + pct.toFixed(1) + ' percent'));
+      row.setAttribute('aria-label', UI.choose + ' ' + tokenName(gpt.piece(id)) + ', ' + (cut ? UI.cutByTopP : pct.toFixed(1) + ' ' + UI.percent));
     });
     const { ids, weights } = sess.attention();
     let mx = 0; for (const w of weights) if (w > mx) mx = w;
@@ -771,7 +774,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
     if (showOnSheet) {
       clearScript();
       append(gpt.decode(promptIds()), 'prompt');
-      $('sheet-title').textContent = 'Written just now, ' + settingsText();
+      $('sheet-title').textContent = UI.writtenNow + ' ' + settingsText();
     }
   }
   let sheetLive = false; // true once the sheet shows the current session
@@ -784,7 +787,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
     write(id, 'chosen');
     renderNotes(-1);
     const t = gpt.piece(id);
-    setStatus('You chose ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
+    setStatus(UI.youChose + ' ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
   }
 
   // ---------- controls ----------
@@ -792,7 +795,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
     if (!gpt) return;
     running = false;
     const bad = gpt.unknown($('prompt').value);
-    warnEl.textContent = bad.length ? 'Left out characters it never saw in training: ' + bad.map(c => c === '\t' ? 'tab' : c).join(' ') : '';
+    warnEl.textContent = bad.length ? UI.leftOut + ' ' + bad.map(c => c === '\t' ? UI.tab : c).join(' ') : '';
     sheetLive = false;
     startSession(false);
     renderNotes(-1);
@@ -803,7 +806,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   $('len').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     length = Number(b.dataset.len);
     $('len').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-    $('len-out').textContent = length + ' characters';
+    $('len-out').textContent = length + ' ' + UI.chars;
   }));
   $('speed').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
     speed = b.dataset.speed;
@@ -811,20 +814,20 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   }));
   function onSamplingChange() {
     $('temp-out').textContent = temperature().toFixed(1);
-    $('top-p-out').textContent = topP() < 1 ? topP().toFixed(2) : 'off';
-    $('cand-sub').textContent = 'The model’s top guesses for the next character, at ' + settingsText() + '. Click one to choose it yourself.';
+    $('top-p-out').textContent = topP() < 1 ? topP().toFixed(2) : UI.off;
+    $('cand-sub').textContent = UI.candSub.replace('{settings}', settingsText());
     if (!running) renderNotes(-1);
   }
   $('temp').addEventListener('input', onSamplingChange);
   $('top-p').addEventListener('input', onSamplingChange);
   $('copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(plain); setStatus('Copied to clipboard'); }
-    catch (e) { setStatus('Copy was blocked. Select the text and copy it by hand.'); }
+    try { await navigator.clipboard.writeText(plain); setStatus(UI.copied); }
+    catch (e) { setStatus(UI.copyBlocked); }
   });
   $('clear').addEventListener('click', () => {
     if (!gpt) return;
     running = false; sheetLive = false;
-    startSession(true); sheetLive = true; renderNotes(-1); setControls(); setStatus('Ready');
+    startSession(true); sheetLive = true; renderNotes(-1); setControls(); setStatus(UI.ready);
   });
   stopBtn.addEventListener('click', () => { running = false; });
   oneBtn.addEventListener('click', () => {
@@ -835,7 +838,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
     write(id, 'c');
     renderNotes(-1);
     const t = gpt.piece(id);
-    setStatus('Added ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
+    setStatus(UI.added + ' ' + (t === '\n' || t === ' ' ? tokenName(t) : '“' + visible(t) + '”'));
   });
 
   function setControls() {
@@ -852,7 +855,7 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
     let frame = 0;
     const startCount = written;
     function tick() {
-      if (!running) return finish('Stopped at ' + (written - startCount) + ' characters');
+      if (!running) return finish(UI.stoppedAt.replace('{n}', written - startCount));
       const s = SPEEDS[speed];
       if (frame++ % s.every === 0) {
         const n = reduceMotion ? Math.max(s.per, 20) : s.per;
@@ -863,8 +866,8 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
           write(id, 'c');
         }
         renderNotes(-1);
-        setStatus('Writing ' + (written - startCount) + ' / ' + length);
-        if (written - startCount >= length) return finish(length + ' characters written');
+        setStatus(UI.writing + ' ' + (written - startCount) + ' / ' + length);
+        if (written - startCount >= length) return finish(UI.done.replace('{n}', length));
       }
       requestAnimationFrame(tick);
     }
@@ -878,12 +881,12 @@ if (typeof module !== 'undefined') module.exports = { createGPT, nucleusMask };
   setTimeout(() => {
     try {
       gpt = createGPT(JSON.parse($('weights').textContent));
-      $('ckpt-step').textContent = 'step ' + gpt.step.toLocaleString('en-US');
+      $('ckpt-step').textContent = UI.step + ' ' + gpt.step.toLocaleString('en-US');
       onPromptChange();
       setControls();
-      setStatus('Model ready');
+      setStatus(UI.modelReady);
     } catch (err) {
-      setStatus('The model could not load. Reload the page to try again.');
+      setStatus(UI.loadFailed);
       writeBtn.disabled = true; oneBtn.disabled = true;
     }
   }, 30);
