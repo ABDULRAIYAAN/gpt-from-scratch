@@ -1,0 +1,196 @@
+Rotary position embeddings (--pos-emb rope) against the learned position table
+2-core CPU, torch 2.15.0+cu132, every run: train.py --config small --max-iters 5000 --eval-interval 500
+Each pair trained side by side with OMP_NUM_THREADS=1, so the minutes are comparable within a pair.
+
+=== learned_seed1337: train.py --config small --max-iters 5000 --eval-interval 500 --seed 1337 --pos-emb learned --out checkpoints/rope/learned_seed1337
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.82M parameters | config: small
+random-guess loss would be ln(65) = 4.1744
+step     0 | train loss 4.2215 | val loss 4.2221 | 0.1 min
+step   500 | train loss 1.9020 | val loss 1.9990 | 1.4 min | grad norm 1.12
+step  1000 | train loss 1.6910 | val loss 1.8352 | 4.3 min | grad norm 1.15
+step  1500 | train loss 1.6029 | val loss 1.7763 | 7.2 min | grad norm 1.03
+step  2000 | train loss 1.5579 | val loss 1.7306 | 9.2 min | grad norm 0.96
+step  2500 | train loss 1.5115 | val loss 1.6988 | 10.8 min | grad norm 0.92
+step  3000 | train loss 1.4824 | val loss 1.6743 | 12.1 min | grad norm 0.88
+step  3500 | train loss 1.4638 | val loss 1.6564 | 13.6 min | grad norm 0.84
+step  4000 | train loss 1.4371 | val loss 1.6287 | 15.0 min | grad norm 0.81
+step  4500 | train loss 1.4223 | val loss 1.6060 | 16.4 min | grad norm 0.78
+step  5000 | train loss 1.4072 | val loss 1.6211 | 17.8 min | grad norm 0.75
+done in 17.8 min | best val loss 1.6060 (step 4500)
+checkpoint saved to checkpoints/rope/learned_seed1337/ckpt.pt | last step saved to checkpoints/rope/learned_seed1337/final.pt
+full validation split (111,540 chars): last step 5000 2.319 bits/char (loss 1.6074) | picked step 4500 2.332 bits/char (loss 1.6167) | last - picked -0.014
+
+=== rope_seed1337: train.py --config small --max-iters 5000 --eval-interval 500 --seed 1337 --pos-emb rope --out checkpoints/rope/rope_seed1337
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+step     0 | train loss 4.1493 | val loss 4.1514 | 0.1 min
+step   500 | train loss 1.7603 | val loss 1.8877 | 1.9 min | grad norm 0.90
+step  1000 | train loss 1.5986 | val loss 1.7822 | 5.2 min | grad norm 0.89
+step  1500 | train loss 1.5046 | val loss 1.6964 | 8.3 min | grad norm 0.82
+step  2000 | train loss 1.4710 | val loss 1.6689 | 10.1 min | grad norm 0.76
+step  2500 | train loss 1.4531 | val loss 1.6409 | 11.8 min | grad norm 0.73
+step  3000 | train loss 1.4119 | val loss 1.6189 | 13.3 min | grad norm 0.69
+step  3500 | train loss 1.3944 | val loss 1.6085 | 14.9 min | grad norm 0.66
+step  4000 | train loss 1.3881 | val loss 1.5981 | 16.5 min | grad norm 0.64
+step  4500 | train loss 1.3725 | val loss 1.5964 | 18.0 min | grad norm 0.62
+step  5000 | train loss 1.3658 | val loss 1.5677 | 19.6 min | grad norm 0.60
+done in 19.6 min | best val loss 1.5677 (step 5000)
+checkpoint saved to checkpoints/rope/rope_seed1337/ckpt.pt | last step saved to checkpoints/rope/rope_seed1337/final.pt
+full validation split (111,540 chars): last step 5000 2.263 bits/char (loss 1.5683) | ckpt.pt is the same step
+
+=== learned_seed1: train.py --config small --max-iters 5000 --eval-interval 500 --seed 1 --pos-emb learned --out checkpoints/rope/learned_seed1
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.82M parameters | config: small
+random-guess loss would be ln(65) = 4.1744
+step     0 | train loss 4.2634 | val loss 4.2642 | 0.1 min
+step   500 | train loss 1.8940 | val loss 1.9895 | 1.5 min | grad norm 0.99
+step  1000 | train loss 1.6802 | val loss 1.8473 | 2.9 min | grad norm 1.06
+step  1500 | train loss 1.5973 | val loss 1.7617 | 4.3 min | grad norm 0.98
+step  2000 | train loss 1.5402 | val loss 1.7160 | 5.6 min | grad norm 0.94
+step  2500 | train loss 1.5019 | val loss 1.6685 | 7.0 min | grad norm 0.88
+step  3000 | train loss 1.4596 | val loss 1.6459 | 8.4 min | grad norm 0.85
+step  3500 | train loss 1.4500 | val loss 1.6434 | 9.7 min | grad norm 0.81
+step  4000 | train loss 1.4252 | val loss 1.6099 | 11.1 min | grad norm 0.78
+step  4500 | train loss 1.4208 | val loss 1.6034 | 12.4 min | grad norm 0.76
+step  5000 | train loss 1.4103 | val loss 1.6040 | 13.8 min | grad norm 0.73
+done in 13.8 min | best val loss 1.6034 (step 4500)
+checkpoint saved to checkpoints/rope/learned_seed1/ckpt.pt | last step saved to checkpoints/rope/learned_seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.305 bits/char (loss 1.5977) | picked step 4500 2.318 bits/char (loss 1.6067) | last - picked -0.013
+
+=== rope_seed1: train.py --config small --max-iters 5000 --eval-interval 500 --seed 1 --pos-emb rope --out checkpoints/rope/rope_seed1
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+step     0 | train loss 4.1406 | val loss 4.1448 | 0.1 min
+step   500 | train loss 1.7696 | val loss 1.8943 | 1.7 min | grad norm 0.85
+step  1000 | train loss 1.6094 | val loss 1.7786 | 3.2 min | grad norm 0.82
+step  1500 | train loss 1.5417 | val loss 1.7114 | 4.7 min | grad norm 0.76
+step  2000 | train loss 1.4821 | val loss 1.6782 | 6.3 min | grad norm 0.72
+step  2500 | train loss 1.4526 | val loss 1.6582 | 7.9 min | grad norm 0.69
+step  3000 | train loss 1.4378 | val loss 1.6244 | 9.5 min | grad norm 0.66
+step  3500 | train loss 1.4153 | val loss 1.6352 | 11.1 min | grad norm 0.64
+step  4000 | train loss 1.3916 | val loss 1.5891 | 12.6 min | grad norm 0.61
+step  4500 | train loss 1.3813 | val loss 1.6008 | 14.0 min | grad norm 0.59
+step  5000 | train loss 1.3722 | val loss 1.5792 | 15.6 min | grad norm 0.58
+done in 15.6 min | best val loss 1.5792 (step 5000)
+checkpoint saved to checkpoints/rope/rope_seed1/ckpt.pt | last step saved to checkpoints/rope/rope_seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.285 bits/char (loss 1.5837) | ckpt.pt is the same step
+
+=== python evaluate.py <the four final.pt>   (back-to-back 64-character windows, the default)
+
+| Checkpoint | Parameters | Loss/token | Bits/char |
+|---|---|---|---|
+| `checkpoints/rope/learned_seed1337/final.pt` | 816,705 | 1.6074 | **2.319** |
+| `checkpoints/rope/rope_seed1337/final.pt` | 808,513 | 1.5683 | **2.263** |
+| `checkpoints/rope/learned_seed1/final.pt` | 816,705 | 1.5977 | **2.305** |
+| `checkpoints/rope/rope_seed1/final.pt` | 808,513 | 1.5837 | **2.285** |
+(from train.py's own full-split score of final.pt, the same number evaluate.py prints)
+
+=== python evaluate.py --stride 1 <the four final.pt>   (a full 64-character window for every prediction)
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/rope/learned_seed1337/final.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5788 | 2.278 | **2.278** |
+| `checkpoints/rope/rope_seed1337/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5236 | 2.198 | **2.198** |
+| `checkpoints/rope/learned_seed1/final.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5758 | 2.273 | **2.273** |
+| `checkpoints/rope/rope_seed1/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5404 | 2.222 | **2.222** |
+
+=== python evaluate.py --kv-cache <the four final.pt>   (one token at a time through the cache: learned restarts on the newest half, rope slides)
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/rope/learned_seed1337/final.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5703 | 2.265 | **2.265** |
+| `checkpoints/rope/rope_seed1337/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5238 | 2.198 | **2.198** |
+| `checkpoints/rope/learned_seed1/final.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5619 | 2.253 | **2.253** |
+| `checkpoints/rope/rope_seed1/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5407 | 2.223 | **2.223** |
+
+=== python evaluate.py --by-context chars <the four final.pt>
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/rope/learned_seed1337/final.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.6074 | 2.319 | **2.319** |
+| `checkpoints/rope/rope_seed1337/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5683 | 2.263 | **2.263** |
+| `checkpoints/rope/learned_seed1/final.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5977 | 2.305 | **2.305** |
+| `checkpoints/rope/rope_seed1/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5837 | 2.285 | **2.285** |
+
+`checkpoints/rope/learned_seed1337/final.pt` by context length (chars the prediction could see):
+
+| Context (chars) | Targets | Share | Tokens of context | Bits/char |
+|---|---|---|---|---|
+| 1 | 1,743 | 1.6% | 1.0 | 3.664 |
+| 2 | 1,743 | 1.6% | 2.0 | 3.074 |
+| 3-4 | 3,486 | 3.1% | 3.5 | 2.587 |
+| 5-8 | 6,972 | 6.3% | 6.5 | 2.380 |
+| 9-16 | 13,944 | 12.5% | 12.5 | 2.314 |
+| 17-32 | 27,888 | 25.0% | 24.5 | 2.245 |
+| 33-64 | 55,763 | 50.0% | 48.5 | 2.267 |
+
+`checkpoints/rope/rope_seed1337/final.pt` by context length (chars the prediction could see):
+
+| Context (chars) | Targets | Share | Tokens of context | Bits/char |
+|---|---|---|---|---|
+| 1 | 1,743 | 1.6% | 1.0 | 3.659 |
+| 2 | 1,743 | 1.6% | 2.0 | 3.103 |
+| 3-4 | 3,486 | 3.1% | 3.5 | 2.637 |
+| 5-8 | 6,972 | 6.3% | 6.5 | 2.343 |
+| 9-16 | 13,944 | 12.5% | 12.5 | 2.270 |
+| 17-32 | 27,888 | 25.0% | 24.5 | 2.190 |
+| 33-64 | 55,763 | 50.0% | 48.5 | 2.194 |
+
+`checkpoints/rope/learned_seed1/final.pt` by context length (chars the prediction could see):
+
+| Context (chars) | Targets | Share | Tokens of context | Bits/char |
+|---|---|---|---|---|
+| 1 | 1,743 | 1.6% | 1.0 | 3.647 |
+| 2 | 1,743 | 1.6% | 2.0 | 3.025 |
+| 3-4 | 3,486 | 3.1% | 3.5 | 2.573 |
+| 5-8 | 6,972 | 6.3% | 6.5 | 2.370 |
+| 9-16 | 13,944 | 12.5% | 12.5 | 2.296 |
+| 17-32 | 27,888 | 25.0% | 24.5 | 2.240 |
+| 33-64 | 55,763 | 50.0% | 48.5 | 2.250 |
+
+`checkpoints/rope/rope_seed1/final.pt` by context length (chars the prediction could see):
+
+| Context (chars) | Targets | Share | Tokens of context | Bits/char |
+|---|---|---|---|---|
+| 1 | 1,743 | 1.6% | 1.0 | 3.663 |
+| 2 | 1,743 | 1.6% | 2.0 | 3.084 |
+| 3-4 | 3,486 | 3.1% | 3.5 | 2.635 |
+| 5-8 | 6,972 | 6.3% | 6.5 | 2.357 |
+| 9-16 | 13,944 | 12.5% | 12.5 | 2.295 |
+| 17-32 | 27,888 | 25.0% | 24.5 | 2.213 |
+| 33-64 | 55,763 | 50.0% | 48.5 | 2.219 |
+
+Bits per character by context length in characters, side by side:
+
+| Context (chars) | `checkpoints/rope/learned_seed1337/final.pt` | `checkpoints/rope/rope_seed1337/final.pt` | `checkpoints/rope/learned_seed1/final.pt` | `checkpoints/rope/rope_seed1/final.pt` |
+|---|---|---|---|---|
+| 1 | 3.664 | 3.659 | 3.647 | 3.663 |
+| 2 | 3.074 | 3.103 | 3.025 | 3.084 |
+| 3-4 | 2.587 | 2.637 | 2.573 | 2.635 |
+| 5-8 | 2.380 | 2.343 | 2.370 | 2.357 |
+| 9-16 | 2.314 | 2.270 | 2.296 | 2.295 |
+| 17-32 | 2.245 | 2.190 | 2.240 | 2.213 |
+| 33-64 | 2.267 | 2.194 | 2.250 | 2.219 |
+
+=== sampling speed, 1,000 tokens from a newline, best of 3, 2 threads (seed 1337 checkpoints)
+learned: no cache 1.82 ms/token | cache 0.76 ms/token | 2.4x
+rope:    no cache 1.93 ms/token | cache 0.92 ms/token | 2.1x
+
+=== python sample.py --ckpt checkpoints/rope/rope_seed1337/final.pt --kv-cache --tokens 400 --seed 1337 --temperature 0.8 --prompt "ROMEO:"
+loaded checkpoint from step 5000 (val loss 1.5677)
+
+ROMEO:
+O, he would not follow the way of our rather,
+And he in thy son to her own head up,
+And attended the early sweet reason away.
+
+First Citizen:
+I shall have been past to make me to have speak
+Deniced our deep them to show the prison
+The both of his; and in the friends may
+bove be us in early to purson and to you have
+Three before much to make her compast peror
+It let to his wind of the gift is chil

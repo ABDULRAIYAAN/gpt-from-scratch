@@ -9,6 +9,7 @@ Usage:
     python train.py --max-iters 2000 --device cuda
     python train.py --config small --lr-schedule cosine --grad-clip 1.0   # warmup, cosine decay, clipping
     python train.py --config small --tie-weights                          # one matrix for embedding and output
+    python train.py --config small --pos-emb rope                         # rotary position embeddings
     python train.py --config full --out checkpoints/full --resume         # continue an interrupted run
 
 Two checkpoints are written to --out: ckpt.pt holds the step with the best estimated validation
@@ -36,7 +37,7 @@ import torch
 
 from data import DEFAULT_PATH, get_batch, load_dataset, pick_device, split_text
 from evaluate import evaluate_text
-from model import GPT, GPTConfig
+from model import GPT, GPTConfig, POS_EMBS
 from tokenizer import BPETokenizer, CharTokenizer, load_tokenizer
 
 RESUME_FILE = "resume.pt"
@@ -74,6 +75,9 @@ def parse_args():
                    help="clip the gradient's global norm to this value before each step (0 = off)")
     p.add_argument("--tie-weights", action="store_true",
                    help="share one matrix between the token embedding and the output layer")
+    p.add_argument("--pos-emb", choices=list(POS_EMBS), default="learned",
+                   help="learned: a table of position vectors added to the input (the default); "
+                        "rope: rotary embeddings, which rotate queries and keys by position in every layer")
     p.add_argument("--no-full-eval", action="store_true",
                    help="don't score ckpt.pt and final.pt on the whole validation split at the end")
     p.add_argument("--resume", action="store_true",
@@ -190,6 +194,7 @@ def training_settings(args, cfg, text: str) -> dict:
         "min_lr": args.min_lr,
         "grad_clip": args.grad_clip,
         "tie_weights": args.tie_weights,
+        "pos_emb": args.pos_emb,
         "seed": args.seed,
         "data_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
@@ -197,6 +202,8 @@ def training_settings(args, cfg, text: str) -> dict:
 
 def settings_mismatch(saved: dict, now: dict) -> list[str]:
     """One line per setting that differs between the interrupted run and this command."""
+    if "pos_emb" in now:
+        saved = {"pos_emb": "learned", **saved}  # resume files written before --pos-emb existed used learned positions
     return [f"  {k}: {saved.get(k)!r} in {RESUME_FILE}, {now.get(k)!r} now"
             for k in sorted(set(saved) | set(now)) if saved.get(k) != now.get(k)]
 
@@ -277,11 +284,13 @@ def main():
         n_layer=cfg["n_layer"],
         dropout=cfg["dropout"],
         tie_weights=args.tie_weights,
+        pos_emb=args.pos_emb,
     )
     model = GPT(model_cfg).to(device)
     print(
         f"model: {model.num_params() / 1e6:.2f}M parameters | config: {args.config}"
         + (" | embedding and output weights tied" if args.tie_weights else "")
+        + (" | rotary position embeddings" if args.pos_emb == "rope" else "")
     )
     print(f"random-guess loss would be ln({tok.vocab_size}) = {math.log(tok.vocab_size):.4f}")
 

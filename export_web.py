@@ -51,8 +51,13 @@ def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dic
             continue  # the same matrix as token_embedding_table.weight; engine.js reuses that one
         a = v.detach().float().cpu().numpy().astype(np.float16)
         tensors[k] = {"shape": list(a.shape), "b64": base64.b64encode(a.tobytes()).decode()}
+    config = asdict(model.config)
+    if config["pos_emb"] == "learned":
+        # web/engine.js only knows learned positions (main() refuses the others), so pages
+        # stay exactly as they were before pos_emb existed.
+        del config["pos_emb"]
     return {
-        "config": asdict(model.config),
+        "config": config,
         "tokenizer": tokenizer,
         "step": step,
         "val_loss": val_loss,
@@ -133,6 +138,10 @@ def main():
     data_path = args.data or (os.path.join(HERE, page_spec.data) if page_spec.data else DEFAULT_PATH)
 
     ckpt = torch.load(args.ckpt, map_location="cpu")
+    pos_emb = ckpt["model_config"].get("pos_emb", "learned")
+    if pos_emb != "learned":
+        p.error(f"{args.ckpt} uses {pos_emb!r} position embeddings, but web/engine.js only has "
+                "learned ones so far; export a checkpoint trained without --pos-emb")
     tok = load_tokenizer(ckpt)  # also handles checkpoints that only stored the character list
 
     # Seed before building the model: construction draws random init weights, so the

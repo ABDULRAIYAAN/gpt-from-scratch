@@ -19,6 +19,7 @@ Usage:
     python evaluate.py --by-context                           # loss by how many tokens of context it had
     python evaluate.py --by-context chars ckpt.pt bpe/ckpt.pt # ... counted in characters, side by side
     python evaluate.py --window 32 --stride 1 a.pt b.pt       # the same 32 tokens of context for both
+    python evaluate.py --kv-cache                             # score it the way cached generation reads text
 """
 
 import argparse
@@ -28,7 +29,7 @@ import torch
 from torch.nn import functional as F
 
 from data import DEFAULT_PATH, load_dataset, pick_device, split_text
-from model import GPT, GPTConfig
+from model import GPT, GPTConfig, KVCache
 from tokenizer import CharTokenizer, load_tokenizer
 
 
@@ -114,11 +115,45 @@ def total_nll(model: GPT, ids: torch.Tensor, stride: int | None = None, batch_si
     return nll, count
 
 
+@torch.no_grad()
+def cached_nll(model: GPT, ids: torch.Tensor) -> tuple[float, int]:
+    """Sum of -log p(token) in nats over ids[1:], predicted the way generate(use_cache=True) does.
+
+    Feeds the sequence through GPT.next_logits one token at a time, so each token is
+    predicted from exactly what a cached sample would have had in front of it at that point:
+    with learned positions, a window that restarts on its newest half whenever it fills;
+    with rotary positions, a window that slides one token at a time and whose cached keys
+    and values (past the first layer) still carry some of the text that has left it.
+    Slow, because nothing is batched: about a millisecond per token for the small model.
+
+    Returns (total nats, number of tokens scored).
+    """
+    device = next(model.parameters()).device
+    was_training = model.training
+    model.eval()
+    seq = ids.unsqueeze(0).to(device)  # (1, N)
+    cache = KVCache(model.config.n_layer)
+    picked = []
+    for t in range(1, seq.size(1)):
+        logits = model.next_logits(seq[:, :t], cache)      # (1, vocab): the prediction for ids[t]
+        logp = F.log_softmax(logits.float(), dim=-1)
+        picked.append(logp[0, seq[0, t]])
+    model.train(was_training)
+    return -torch.stack(picked).sum().item(), len(picked)
+
+
 def evaluate_text(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
-                  window: int | None = None) -> dict:
-    """Score text with model and return loss per token and bits per character."""
+                  window: int | None = None, kv_cache: bool = False) -> dict:
+    """Score text with model and return loss per token and bits per character.
+
+    kv_cache=True scores it token by token through the key/value cache (cached_nll) instead
+    of in windows, to measure what the cache's rule for a full window costs or gains.
+    """
     ids = torch.tensor(tok.encode(text), dtype=torch.long)
-    nll, n_tokens = total_nll(model, ids, stride, batch_size, window)
+    if kv_cache:
+        nll, n_tokens = cached_nll(model, ids)
+    else:
+        nll, n_tokens = total_nll(model, ids, stride, batch_size, window)
     # The first token is never predicted (nothing comes before it), so its characters don't count.
     n_chars = len(text) - len(tok.decode(ids[:1].tolist()))
     return {
@@ -291,7 +326,13 @@ def main():
     p.add_argument("--by-context", nargs="?", const="tokens", choices=["tokens", "chars"], default=None,
                    help="also break each checkpoint's loss down by how much context each prediction had, "
                         "counted in tokens (the default) or in characters, which lines BPE and character models up")
+    p.add_argument("--kv-cache", action="store_true",
+                   help="score one token at a time through the key/value cache, the way sample.py --kv-cache "
+                        "sees the text (a window that restarts when full, or slides for --pos-emb rope models)")
     args = p.parse_args()
+    if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context):
+        p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
+                "--stride, --window or --by-context")
 
     device = pick_device(args.device)
     _, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
@@ -305,7 +346,7 @@ def main():
             check_stride(args.stride, window)
         except ValueError as e:
             p.error(f"{path}: {e}")
-        r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window)
+        r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window, args.kv_cache)
         if args.by_context == "tokens":
             breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
         elif args.by_context == "chars":

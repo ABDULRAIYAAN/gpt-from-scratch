@@ -10,6 +10,11 @@ Shape notation used in comments:
     C = embedding size (n_embd)
     nh = number of attention heads (n_head)
     H = head size (n_embd // n_head)
+
+Positions are learned absolute embeddings by default, as in the lecture. pos_emb="rope"
+swaps them for rotary position embeddings (Su et al., 2021, "RoFormer"), which rotate each
+head's queries and keys by an angle that grows with position, so attention scores depend
+only on how far apart two tokens are.
 """
 
 from dataclasses import dataclass
@@ -30,6 +35,40 @@ class GPTConfig:
     # Share one (vocab_size, C) matrix between the token embedding and the output layer.
     # Off by default so checkpoints saved before this option existed load as they were trained.
     tie_weights: bool = False
+    # "learned": a (block_size, C) table of position vectors added to the token embeddings.
+    # "rope": no table; queries and keys are rotated by position inside every attention layer.
+    # "learned" by default so older checkpoints, which don't store this, load as they were trained.
+    pos_emb: str = "learned"
+
+
+POS_EMBS = ("learned", "rope")
+ROPE_BASE = 10000.0  # the wavelengths of the rotations run from 2*pi to about 2*pi*ROPE_BASE positions
+
+
+def rope_tables(n_positions: int, head_size: int, base: float = ROPE_BASE):
+    """cos and sin of every rotation angle, each (n_positions, H/2).
+
+    Pair i of a head (dimensions 2i and 2i+1) turns at frequency base^(-2i/H) radians per
+    position: the first pair a full radian per step, the last pair so slowly that it barely
+    moves across the window. Position p turns pair i by p * base^(-2i/H).
+    """
+    assert head_size % 2 == 0, "rotary embeddings rotate pairs of dimensions, so head_size must be even"
+    inv_freq = base ** (-torch.arange(0, head_size, 2, dtype=torch.float32) / head_size)  # (H/2,)
+    angles = torch.outer(torch.arange(n_positions, dtype=torch.float32), inv_freq)     # (n_positions, H/2)
+    return angles.cos(), angles.sin()
+
+
+def apply_rope(x, cos, sin):
+    """Rotate each pair of dimensions (2i, 2i+1) of x (B, nh, T, H) by its angle for that position.
+
+    cos and sin are (T, H/2), one row per position of x. Rotating the query at position m and
+    the key at position n multiplies their dot product's pair i by a rotation of (m - n) times
+    the pair's frequency, so the score depends on the offset between the two tokens, not on
+    where they are. A rotation keeps every pair's length, so the vectors' norms don't change.
+    """
+    x1, x2 = x[..., 0::2], x[..., 1::2]  # (B, nh, T, H/2) each: the two halves of every pair
+    rotated = torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1)  # (B, nh, T, H/2, 2)
+    return rotated.flatten(-2)  # (B, nh, T, H), pairs back in place
 
 
 def upgrade_state_dict(state_dict: dict, n_head: int, n_layer: int) -> dict:
@@ -90,9 +129,12 @@ class KVCache:
     each step then costs one position of compute instead of up to block_size.
 
     Per layer the cache holds k and v of shape (B, nh, t, H), where t is the number of
-    positions in the window so far. It cannot slide: positions are learned absolute
-    embeddings, so dropping the oldest token would shift every other token's position.
-    GPT.next_logits handles a full window by starting a new cache instead.
+    positions in the window so far. With learned absolute position embeddings it cannot
+    slide: dropping the oldest token would shift every other token's position, and the
+    position is baked into every cached key and value. GPT.next_logits handles a full window
+    by starting a new cache instead. With rotary embeddings the keys are cached before they
+    are rotated and the values carry no position at all, so the cache can drop its oldest
+    position (trim) and keep going, one token at a time.
     """
 
     def __init__(self, n_layer: int):
@@ -111,6 +153,11 @@ class KVCache:
         """Drop every cached position (seen is left alone)."""
         self.k = [None] * len(self.k)
         self.v = [None] * len(self.v)
+
+    def trim(self, keep: int):
+        """Keep only the newest `keep` positions in every layer (the sliding window for rotary models)."""
+        self.k = [None if k is None else k[:, :, -keep:] for k in self.k]
+        self.v = [None if v is None else v[:, :, -keep:] for v in self.v]
 
     def update(self, layer: int, k, v):
         """Append this step's k, v (B, nh, T, H) for one layer and return all of them (B, nh, t + T, H)."""
@@ -145,6 +192,13 @@ class MultiHeadAttention(nn.Module):
         self.register_buffer(
             "tril", torch.tril(torch.ones(config.block_size, config.block_size)), persistent=False
         )
+        self.rope = config.pos_emb == "rope"
+        if self.rope:
+            # Rotation tables for window positions 0..block_size-1, each (block_size, H/2).
+            # Not saved: like the mask, they follow from the config.
+            cos, sin = rope_tables(config.block_size, self.head_size)
+            self.register_buffer("rope_cos", cos, persistent=False)
+            self.register_buffer("rope_sin", sin, persistent=False)
 
     def forward(self, x, cache: KVCache | None = None, layer: int = 0):
         B, T, C = x.shape
@@ -160,6 +214,14 @@ class MultiHeadAttention(nn.Module):
         if cache is not None:
             P = cache.positions(layer)
             k, v = cache.update(layer, k, v)  # each (B, nh, P + T, H)
+
+        if self.rope:
+            # Rotate by position in the window: the new queries sit at P..P+T-1, the keys at
+            # 0..P+T-1. The cache keeps keys unrotated, so after it drops its oldest position
+            # every key is simply rotated for its new place. Only offsets between positions
+            # matter, so this gives the same scores as rotating by position in the whole text.
+            q = apply_rope(q, self.rope_cos[P:P + T], self.rope_sin[P:P + T])  # (B, nh, T, H)
+            k = apply_rope(k, self.rope_cos[:P + T], self.rope_sin[:P + T])    # (B, nh, P + T, H)
 
         # Attention scores for every head at once.
         # Scaled by 1/sqrt(head_size) so softmax does not saturate at init.
@@ -210,9 +272,11 @@ class Block(nn.Module):
 class GPT(nn.Module):
     def __init__(self, config: GPTConfig):
         super().__init__()
+        assert config.pos_emb in POS_EMBS, f"pos_emb must be one of {POS_EMBS}, got {config.pos_emb!r}"
         self.config = config
         self.token_embedding_table = nn.Embedding(config.vocab_size, config.n_embd)
-        self.position_embedding_table = nn.Embedding(config.block_size, config.n_embd)
+        if config.pos_emb == "learned":
+            self.position_embedding_table = nn.Embedding(config.block_size, config.n_embd)
         self.blocks = nn.Sequential(*[Block(config) for _ in range(config.n_layer)])
         self.ln_f = nn.LayerNorm(config.n_embd)
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size)
@@ -253,9 +317,10 @@ class GPT(nn.Module):
         B, T = idx.shape
         P = len(cache) if cache is not None else 0  # positions already in the cache
         assert P + T <= self.config.block_size, f"{P + T} positions do not fit in block_size {self.config.block_size}"
-        tok_emb = self.token_embedding_table(idx)  # (B, T, C)
-        pos_emb = self.position_embedding_table(torch.arange(P, P + T, device=idx.device))  # (T, C)
-        x = tok_emb + pos_emb   # (B, T, C)
+        x = self.token_embedding_table(idx)  # (B, T, C)
+        if self.config.pos_emb == "learned":
+            x = x + self.position_embedding_table(torch.arange(P, P + T, device=idx.device))  # + (T, C)
+        # (with rotary embeddings, positions are applied to queries and keys inside attention)
         for l, block in enumerate(self.blocks):
             x = block(x, cache, l)  # (B, T, C)
         x = self.ln_f(x)        # (B, T, C)
@@ -272,18 +337,28 @@ class GPT(nn.Module):
 
         Call it once per new token with the whole sequence so far: the first call fills the
         cache from the last block_size tokens, later calls feed only idx's newest token.
-        When the window is full there is no free position for the next token, so the cache
-        is rebuilt from the most recent half of the window. The model then sees between
-        block_size/2 and block_size tokens, the same rule the browser engine
-        (web/engine.js) uses. Rebuilding costs one forward pass over block_size/2 tokens,
-        once every block_size/2 tokens.
+        When the window is full there is no free position for the next token. With learned
+        positions the cache is rebuilt from the most recent half of the window, so the model
+        sees between block_size/2 and block_size tokens, the same rule the browser engine
+        (web/engine.js) uses; rebuilding costs one forward pass over block_size/2 tokens, once
+        every block_size/2 tokens. With rotary positions the cache slides instead: the oldest
+        position is dropped and the new token goes in after the other block_size - 1, so every
+        prediction sees a full window and no step costs more than one token.
+
+        A sliding cache is not the same as rerunning the last block_size tokens from scratch.
+        In layers after the first, a cached key or value was computed when its token could
+        still see tokens that have since left the window, so some of their information stays
+        in the cache. evaluate.py --kv-cache measures what that does to the loss.
         """
         block, keep = self.config.block_size, self.config.block_size // 2
         if len(cache) == 0:
             new = idx[:, -block:]  # first call: everything that fits
         else:
             assert idx.size(1) == cache.seen + 1, "next_logits expects exactly one new token per call"
-            if len(cache) >= block:
+            if len(cache) >= block and self.config.pos_emb == "rope":
+                cache.trim(block - 1)  # no room left: drop the oldest position and slide
+                new = idx[:, -1:]
+            elif len(cache) >= block:
                 cache.clear()      # no room left: start over on the recent half
                 new = idx[:, -keep:]
             else:
@@ -316,8 +391,9 @@ class GPT(nn.Module):
         Without the cache every step reruns the last block_size tokens, so the context is
         always as long as it can be. With use_cache=True each step only computes the newest
         token; the results are the same until the window fills, after which the context
-        drops back to half the window (see next_logits). That is much faster for long
-        samples, but not token-for-token identical past the first window.
+        drops back to half the window, or with rotary positions the cache slides (see
+        next_logits). That is much faster for long samples, but not token-for-token identical
+        past the first window.
 
         top_p (nucleus sampling) keeps, at each step, only the most likely tokens whose
         probabilities add up to top_p; see top_p_filter. None or 1.0 keeps every token.
