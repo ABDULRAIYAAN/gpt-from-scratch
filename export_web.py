@@ -4,8 +4,9 @@ Build the browser demo (docs/index.html) from a trained checkpoint.
 The page embeds the weights as float16 and the tokenizer state, and runs
 the model in JavaScript (web/engine.js, with web/tokenizer.js), so it works
 as a static site: open it locally or host the docs/ folder on GitHub Pages.
-Character-level and BPE checkpoints both work, and the page's wording and spec
-table are filled in for whichever one it is (characters or tokens). --page picks
+Character-level and BPE checkpoints both work, with learned or rotary positions
+(train.py --pos-emb rope), and the page's wording and spec table are filled in
+for whichever tokenizer it is (characters or tokens). --page picks
 the language and wording (wording.py): English for Shakespeare, or Bahasa Melayu
 for a model trained on prepare_malay.py's text.
 
@@ -14,6 +15,7 @@ Usage:
     python export_web.py --ckpt checkpoints/ckpt.pt --out docs/index.html
     python export_web.py --ckpt checkpoints/bpe/ckpt.pt --out docs/bpe.html
     python export_web.py --page malay --ckpt checkpoints/malay_bpe/ckpt.pt --out docs/malay.html
+    python export_web.py --ckpt checkpoints/rope/ckpt.pt --out docs/rope.html
 """
 
 import argparse
@@ -53,9 +55,11 @@ def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dic
         tensors[k] = {"shape": list(a.shape), "b64": base64.b64encode(a.tobytes()).decode()}
     config = asdict(model.config)
     if config["pos_emb"] == "learned":
-        # web/engine.js only knows learned positions (main() refuses the others), so pages
-        # stay exactly as they were before pos_emb existed.
+        # web/engine.js treats a missing pos_emb as learned, so leaving it out keeps
+        # learned-position pages exactly as they were before pos_emb existed.
         del config["pos_emb"]
+    # A rotary model has no position table to ship: engine.js rotates queries and keys
+    # itself from config["pos_emb"] == "rope" (its tables aren't in the state dict either).
     return {
         "config": config,
         "tokenizer": tokenizer,
@@ -105,6 +109,7 @@ def page_text(model: GPT, tok_state: dict, ckpt: dict, training: str, val_stats:
         prompt=PAGES[page].prompt if prompt is None else prompt,
         chars_per_token=val_stats["chars_per_token"] if val_stats else None,
         bits_per_char=val_stats["bits_per_char"] if val_stats else None,
+        rope=cfg.pos_emb == "rope",
     )
     return fields(page, facts)
 
@@ -138,10 +143,6 @@ def main():
     data_path = args.data or (os.path.join(HERE, page_spec.data) if page_spec.data else DEFAULT_PATH)
 
     ckpt = torch.load(args.ckpt, map_location="cpu")
-    pos_emb = ckpt["model_config"].get("pos_emb", "learned")
-    if pos_emb != "learned":
-        p.error(f"{args.ckpt} uses {pos_emb!r} position embeddings, but web/engine.js only has "
-                "learned ones so far; export a checkpoint trained without --pos-emb")
     tok = load_tokenizer(ckpt)  # also handles checkpoints that only stored the character list
 
     # Seed before building the model: construction draws random init weights, so the

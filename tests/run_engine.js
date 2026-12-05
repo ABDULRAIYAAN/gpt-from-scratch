@@ -4,7 +4,9 @@
 // prompt is empty, and the text each id sequence decodes to through the stream decoder.
 // For each sequence in the optional fourth argument, a session starts on its first id
 // and is pushed the rest one at a time; sessionProbs holds its next-token
-// probabilities after every token, through any re-priming when the window fills.
+// probabilities after every token, through any re-priming (or sliding) when the window
+// fills, and sessionWindows what its attention view shows after every token: the number of
+// ids in the window, the number of weights, their sum, and the last id.
 const fs = require('fs');
 const path = require('path');
 const { createGPT } = require(path.join(__dirname, '..', 'web', 'engine.js'));
@@ -15,16 +17,23 @@ const texts = JSON.parse(process.argv[4] || '[]');
 const streams = JSON.parse(process.argv[5] || '[]');
 const gpt = createGPT(blob);
 const streamed = ids => { const d = gpt.decoder(); return ids.map(i => d.push(i)).join(''); };
-const sessionProbs = ids => {
-  const s = gpt.session(ids.slice(0, 1)), out = [Array.from(s.probs())];
-  for (const t of ids.slice(1)) { s.push(t); out.push(Array.from(s.probs())); }
-  return out;
+const windowOf = s => {
+  const { ids, weights } = s.attention();
+  return [ids.length, weights.length, weights.reduce((a, b) => a + b, 0), ids[ids.length - 1]];
 };
+const sessionRun = ids => {
+  const s = gpt.session(ids.slice(0, 1)), probs = [Array.from(s.probs())], windows = [windowOf(s)];
+  for (const t of ids.slice(1)) { s.push(t); probs.push(Array.from(s.probs())); windows.push(windowOf(s)); }
+  return { probs, windows };
+};
+const runs = streams.map(sessionRun);
 console.log(JSON.stringify({
   logits: seqs.map(ids => Array.from(gpt.prime(ids))),
   encoded: texts.map(s => gpt.encode(s)),
   start: gpt.session([]).attention().ids,
   streamed: seqs.map(streamed),
   tokenizer: gpt.tokenizer,
-  sessionProbs: streams.map(sessionProbs),
+  sessionProbs: runs.map(r => r.probs),
+  sessionWindows: runs.map(r => r.windows),
+  positions: gpt.positions,
 }));

@@ -9,10 +9,8 @@ import torch
 from torch.nn import functional as F
 
 import evaluate
-import export_web
 from model import GPT, GPTConfig, KVCache, apply_rope, rope_tables
 from test_kv_cache import random_ids, reference_context, tiny_model
-from tokenizer import CharTokenizer
 from train import settings_mismatch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -225,20 +223,6 @@ def test_resume_files_from_before_pos_emb_count_as_learned():
     saved = {"seed": 1, "tie_weights": False}
     assert settings_mismatch(saved, {**saved, "pos_emb": "learned"}) == []
     assert settings_mismatch(saved, {**saved, "pos_emb": "rope"}) == ["  pos_emb: 'learned' in resume.pt, 'rope' now"]
-
-
-def test_export_refuses_a_rope_checkpoint(tmp_path, monkeypatch, capsys):
-    tok = CharTokenizer(list("abc \n"))
-    config = GPTConfig(vocab_size=tok.vocab_size, block_size=8, n_embd=16, n_head=2, n_layer=1,
-                       dropout=0.0, pos_emb="rope")
-    path = tmp_path / "ckpt.pt"
-    torch.save({"model": GPT(config).state_dict(), "model_config": vars(config), "tokenizer": tok.state(),
-                "step": 1, "val_loss": 1.0}, path)
-    monkeypatch.setattr(sys, "argv", ["export_web.py", "--ckpt", str(path), "--out", str(tmp_path / "x.html")])
-    with pytest.raises(SystemExit):
-        export_web.main()
-    assert "web/engine.js only has learned" in capsys.readouterr().err
-    assert not (tmp_path / "x.html").exists()
 
 
 def test_train_and_sample_with_rope(tmp_path):

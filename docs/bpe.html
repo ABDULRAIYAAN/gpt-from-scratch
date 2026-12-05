@@ -405,6 +405,8 @@ if (typeof module !== 'undefined') module.exports = { createTokenizer, splitChun
 // Mirrors model.py: token + position embeddings, n_layer pre-LN blocks of causal
 // multi-head attention and a ReLU MLP, final LayerNorm and linear head.
 // Uses a key/value cache so each new token costs one position of compute.
+// Positions are either a learned table added to the token embeddings, or rotary
+// embeddings (config.pos_emb === 'rope') that rotate each head's queries and keys.
 //
 // The tokenizer comes from web/tokenizer.js and is built from the state the export
 // stores in the blob, so the same engine runs character-level and BPE checkpoints.
@@ -448,8 +450,15 @@ function nucleusMask(p, topP) {
   return keep;
 }
 
+const ROPE_BASE = 10000;  // the same base as model.py's ROPE_BASE
+
 function createGPT(blob) {
   const cfg = blob.config, C = cfg.n_embd, NH = cfg.n_head, HS = C / NH, L = cfg.n_layer, V = cfg.vocab_size;
+  const block = cfg.block_size;
+  // Exports of learned-position models leave pos_emb out, as they did before it existed.
+  const posType = cfg.pos_emb || 'learned';
+  if (posType !== 'learned' && posType !== 'rope') throw new Error(`unknown position embeddings: ${posType}`);
+  const rope = posType === 'rope';
   const W = {};
   for (const k in blob.tensors) W[k] = decodeTensor(blob.tensors[k]);
   // Exports from before BPE support stored only the character list.
@@ -509,6 +518,30 @@ function createGPT(blob) {
   const qkv = new Float32Array(3 * C), ff = new Float32Array(4 * C), logits = new Float32Array(V);
   const scale = 1 / Math.sqrt(HS);
 
+  // Rotary position embeddings, as in model.py's rope_tables and apply_rope: pair i of a
+  // head (dimensions 2i and 2i+1) is turned by p * ROPE_BASE^(-2i/HS) radians at position p.
+  // model.py caches keys unrotated and turns every cached key for its place in the window
+  // on each step. Here each query and key is turned once, by its position p in the whole
+  // text, and the key is cached already turned. A query at p meets a key at p - d with
+  // angles that differ by d times the pair's frequency either way, so the scores are the
+  // same, and sliding the window is just dropping the oldest key and value.
+  const invFreq = new Float64Array(HS / 2);
+  for (let i = 0; i < HS / 2; i++) invFreq[i] = Math.pow(ROPE_BASE, -2 * i / HS);
+  const ropeCos = new Float64Array(HS / 2), ropeSin = new Float64Array(HS / 2);
+  function ropeAngles(p) {  // fill ropeCos and ropeSin (HS/2) for position p
+    for (let i = 0; i < HS / 2; i++) { const a = p * invFreq[i]; ropeCos[i] = Math.cos(a); ropeSin[i] = Math.sin(a); }
+  }
+  function rotate(v) {  // turn each pair of v (HS) in place by the angles ropeAngles() set
+    for (let i = 0; i < HS / 2; i++) {
+      const a = v[2 * i], b = v[2 * i + 1], c = ropeCos[i], s = ropeSin[i];
+      v[2 * i] = a * c - b * s;
+      v[2 * i + 1] = a * s + b * c;
+    }
+  }
+
+  // cacheK[l][h] and cacheV[l][h] hold one HS-wide vector per position in the window.
+  // pos counts the tokens fed since reset(): with learned positions it is also the window
+  // position of the next token, with rotary ones it keeps growing as the window slides.
   let cacheK, cacheV, pos, lastAtt = new Float32Array(0);
   function reset() {
     cacheK = layers.map(() => Array.from({ length: NH }, () => []));
@@ -517,10 +550,23 @@ function createGPT(blob) {
   }
   reset();
 
-  // feed one token at the next position, return logits for what follows it
+  // Feed one token at the next position, return logits for what follows it.
+  // With rotary positions a full window slides: the oldest position is dropped first,
+  // so the new token sees the block - 1 before it (model.py's next_logits does the same).
+  // With learned positions there is no row of the table past the window, so callers
+  // have to reset() and prime again before it fills (session() re-primes on half).
   function step(token) {
-    for (let i = 0; i < C; i++) x[i] = tokEmb[token * C + i] + posEmb[pos * C + i];
-    const attAcc = new Float32Array(pos + 1);
+    if (rope) {
+      if (cacheK[0][0].length >= block) {
+        for (let l = 0; l < L; l++) for (let hd = 0; hd < NH; hd++) { cacheK[l][hd].shift(); cacheV[l][hd].shift(); }
+      }
+      ropeAngles(pos);
+      for (let i = 0; i < C; i++) x[i] = tokEmb[token * C + i];
+    } else {
+      if (pos >= block) throw new Error(`position ${pos} is past the ${block}-token window`);
+      for (let i = 0; i < C; i++) x[i] = tokEmb[token * C + i] + posEmb[pos * C + i];
+    }
+    const attAcc = new Float32Array(cacheK[0][0].length + 1);  // one weight per position in the window
     for (let l = 0; l < L; l++) {
       const ly = layers[l];
       layerNorm(x, ly.ln1g, ly.ln1b, h);
@@ -530,6 +576,7 @@ function createGPT(blob) {
         const q = qkv.subarray(off, off + HS);
         const k = qkv.slice(C + off, C + off + HS);          // copied: kept in the cache
         const v = qkv.slice(2 * C + off, 2 * C + off + HS);
+        if (rope) { rotate(q); rotate(k); }                  // values carry no position
         const Ks = cacheK[l][hd], Vs = cacheV[l][hd];
         Ks.push(k); Vs.push(v);
         const T = Ks.length, att = new Float32Array(T);
@@ -605,10 +652,11 @@ function createGPT(blob) {
   const START = (() => { try { const ids = tok.encode('\n'); return ids.length ? ids : [0]; } catch (e) { return [0]; } })();
 
   // A writing session. Only one session is live at a time (they share the key/value cache).
-  // When the context window fills, it re-primes on the most recent half of the window,
-  // so the model always sees between block/2 and block tokens.
+  // When the context window fills, a learned-position model re-primes on the most recent
+  // half of the window, so it always sees between block/2 and block tokens. A rotary model
+  // slides instead (see step), so after the first block tokens it always sees a full window.
   function session(promptIds) {
-    const block = cfg.block_size, keep = Math.floor(block / 2);
+    const keep = Math.floor(block / 2);
     let ctx = promptIds.length ? promptIds.slice(-block) : START.slice();
     let lg = Float32Array.from(prime(ctx)), att = lastAtt;
     return {
@@ -617,15 +665,16 @@ function createGPT(blob) {
       pick: (temperature = 1.0, topK = 0, rand = Math.random, topP = 1) => sample(lg, temperature, topK, rand, topP),
       push(t) {
         ctx.push(t);
-        if (pos >= block) { ctx = ctx.slice(-keep); lg = Float32Array.from(prime(ctx)); }
+        if (rope) { if (ctx.length > block) ctx = ctx.slice(-block); lg = Float32Array.from(step(t)); }
+        else if (pos >= block) { ctx = ctx.slice(-keep); lg = Float32Array.from(prime(ctx)); }
         else lg = Float32Array.from(step(t));
         att = lastAtt;
       },
     };
   }
 
-  // Streaming generator. When the context window fills, it re-primes on the most
-  // recent half of the window, so the model always sees between block/2 and block tokens.
+  // Streaming generator. When the context window fills, it re-primes on the most recent
+  // half of the window (learned positions) or slides one token along (rotary), as session() does.
   function generator(promptIds, { temperature = 1.0, topK = 0, rand = Math.random, topP = 1 } = {}) {
     const s = session(promptIds);
     return { next() { const t = s.pick(temperature, topK, rand, topP); s.push(t); return t; } };
@@ -641,6 +690,7 @@ function createGPT(blob) {
 
   return {
     config: cfg, step: blob.step, valLoss: blob.val_loss,
+    positions: posType,                        // 'learned' or 'rope'
     tokenizer: tokState.type,                  // 'char' or 'bpe'
     chars: tokState.type === 'char' ? tokState.chars : null,
     encode, unknown,
