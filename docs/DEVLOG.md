@@ -1,5 +1,29 @@
 # Devlog
 
+## 2026-12-06: A demo page for the rotary-position model
+
+**Why.** Yesterday the browser engine learned to rotate queries and keys, but the only RoPE checkpoint I had was a 3,000-step one used for checking, so no page actually ran a rotary model. The next step I'd written down was to train one for the same 5,000 steps as the committed model, publish it as its own page, and then decide whether it should take over the main page.
+
+**What changed.** I trained `python train.py --config small --pos-emb rope --max-iters 5000 --eval-interval 500 --out checkpoints/rope/demo` (seed 1337, both cores, 12.9 minutes). It picked step 5,000 (val loss 1.5685) and scored 2.263 bits per character on the full validation split, the same as the seed-1337 rotary run on 2026-12-04, which was trained on one thread; the loss differs only in the fourth decimal (1.5687 against 1.5683). Then `python export_web.py --ckpt checkpoints/rope/demo/ckpt.pt --out docs/rope.html`. No code changes were needed for the export: the spec table says "4 layers, 4 heads, 128-wide, rotary positions", 808,513 parameters, and "5,000 steps, 13 min, 2-core CPU" from what `train.py` saved. The page is 2.2 MB, like `docs/index.html`, and `docs/index.html` itself didn't change. Its sample on load starts "ROMEO: Have you more of a word." and then moves on to Henry Bolingbroke.
+
+**The numbers that decide it.** Both models on the full validation split, in bits per character (`results/rope_demo_eval.txt`):
+
+| | Committed (learned) | `docs/rope.html` (rotary) |
+|---|---|---|
+| Back-to-back windows (default) | 2.327 | 2.263 |
+| Full window for every prediction (`--stride 1`) | 2.281 | 2.198 |
+| Through the cache (`--kv-cache`) | 2.272 | 2.198 |
+
+The last row is the one that matters for a demo, because it scores the text exactly the way the page writes: the learned page restarts from the newest 32 characters every 32, and the rotary page slides and always has 64. There the rotary model is 0.074 bits per character (3.3%) better. That's bigger than the 0.049 average gap over two seeds on 2026-12-04, partly because the committed checkpoint is a slightly weaker learned run than the side-by-side ones were.
+
+**Checking the page.** In headless Chromium at phone width (390 px), I loaded `docs/index.html` and `docs/rope.html` with the same seeded `Math.random`, stepped each 90 characters with "Next letter", and checked for page errors and horizontal scroll. Neither page had errors or scrolled sideways, and both drew all 64 attention cells after 90 steps. That check can't tell sliding from restarting, so the sliding itself is covered by the tests below.
+
+**Tests.** Two new tests in `tests/test_web_rope.py`. The first checks that the published `docs/rope.html` contains today's `web/engine.js`, `web/tokenizer.js` and page script, is a 65-character model with `pos_emb: "rope"`, a 64-character window and no position table, names rotary positions in its spec table, and shows whole speeches after `ROMEO:`. The second decodes the page's own float16 weights into a PyTorch model and runs the engine on them: the logits after 64 characters of Romeo match PyTorch to 1e-4, and a writing session fed 98 characters, so it slides 34 times, gives the same probabilities as `next_logits` with its sliding cache to 1e-5 at every step. Like the Malay page, the checkpoint isn't in git, so these check the built page rather than rebuilding it. All 287 tests pass.
+
+**Decision.** The rotary model should become the main page's model: it is better on exactly what the page does, and slightly smaller. But I didn't swap it today, because `docs/index.html` is rebuilt from `checkpoints/ckpt.pt`, which is also what `sample.py`, `app.py` and several tests load by default (one test checks the page rebuilds byte for byte). Swapping means committing a new checkpoint and updating the README's results, screenshot and the numbers that quote the committed model, which is its own change. For now the rotary model has its own page and the swap is on the roadmap.
+
+**Next.** Commit the rotary checkpoint and make it the default for `sample.py`, `app.py` and `docs/index.html`, keeping the learned one loadable for the comparisons that use it.
+
 ## 2026-12-05: Rotary positions in the browser engine
 
 **Why.** Yesterday's rotary models only ran in PyTorch. `export_web.py` refused them because `web/engine.js` only knew how to add a learned position vector, so the demo couldn't use the model that scored better, or its cache that slides instead of restarting. This was the next step on the roadmap.

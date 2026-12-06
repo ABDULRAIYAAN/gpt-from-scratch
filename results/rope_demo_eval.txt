@@ -1,0 +1,74 @@
+The rotary-position model published as docs/rope.html, against the committed learned-position checkpoint
+2-core CPU, torch 2.15.0+cu132, both threads
+
+=== train.py --config small --max-iters 5000 --eval-interval 500 --seed 1337 --pos-emb rope --out checkpoints/rope/demo
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+step     0 | train loss 4.1493 | val loss 4.1514 | 0.1 min
+step   500 | train loss 1.7628 | val loss 1.8875 | 1.3 min | grad norm 0.90
+step  1000 | train loss 1.5966 | val loss 1.7693 | 2.5 min | grad norm 0.89
+step  1500 | train loss 1.5042 | val loss 1.7001 | 3.8 min | grad norm 0.82
+step  2000 | train loss 1.4691 | val loss 1.6660 | 5.0 min | grad norm 0.77
+step  2500 | train loss 1.4548 | val loss 1.6362 | 6.2 min | grad norm 0.73
+step  3000 | train loss 1.4074 | val loss 1.6155 | 7.6 min | grad norm 0.70
+step  3500 | train loss 1.3921 | val loss 1.6023 | 8.9 min | grad norm 0.66
+step  4000 | train loss 1.3877 | val loss 1.5917 | 10.2 min | grad norm 0.64
+step  4500 | train loss 1.3710 | val loss 1.5963 | 11.6 min | grad norm 0.62
+step  5000 | train loss 1.3694 | val loss 1.5685 | 12.9 min | grad norm 0.60
+
+done in 12.9 min | best val loss 1.5685 (step 5000)
+checkpoint saved to checkpoints/rope/demo/ckpt.pt | last step saved to checkpoints/rope/demo/final.pt
+full validation split (111,540 chars): last step 5000 2.263 bits/char (loss 1.5687) | ckpt.pt is the same step
+
+--- sample ---
+
+Not only desperch.
+
+QUEEN MARGARET:
+God keep so.
+
+JOHN OF GREDWARENCE:
+good for?
+Very no. I saughter, I have not usurp,
+Ever, learns wolves so touch'd mae about
+For heart an plefful flatter me: be be well the very
+poor cause of state what.' The yails of your honour
+condinuanus. Let me think to very noe; but a plot and delive these probury?
+
+SAMPSON:
+What, the in it?
+
+BENVOLIO:
+What, give you, expected me, if traitor of Phamber:
+I am an you content.
+
+First Keeper:
+O, my door Hastural child--
+Proce, he though I have hold it give, when
+To wearty to thee rose, is welcome to thee of me.
+
+HENRY BOL
+
+=== evaluate.py checkpoints/ckpt.pt checkpoints/rope/demo/ckpt.pt  (back-to-back windows, then --stride 1, then --kv-cache)
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.6126 | 2.327 | **2.327** |
+| `checkpoints/rope/demo/ckpt.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5687 | 2.263 | **2.263** |
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5809 | 2.281 | **2.281** |
+| `checkpoints/rope/demo/ckpt.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5233 | 2.198 | **2.198** |
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5749 | 2.272 | **2.272** |
+| `checkpoints/rope/demo/ckpt.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5237 | 2.198 | **2.198** |
+
+=== python export_web.py --ckpt checkpoints/rope/demo/ckpt.pt --out docs/rope.html
+wrote docs/rope.html (2.2 MB)

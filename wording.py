@@ -5,7 +5,7 @@ export_web.py measures the model (context, vocabulary, bits per character, ...) 
 passes those numbers here as a PageFacts; each page turns them into the text for the
 {{placeholders}} in web/template.html, plus the strings the page's script shows (UI).
 
-    shakespeare   English, for the Tiny Shakespeare models (docs/index.html, docs/bpe.html)
+    shakespeare   English, for the Tiny Shakespeare models (docs/index.html, docs/bpe.html, docs/rope.html)
     malay         Bahasa Melayu, for the Malay Wikipedia models (docs/malay.html)
 
 The English text is exactly what the page said before it had more than one language.

@@ -1,5 +1,6 @@
 """Rotary position embeddings in the browser engine (web/engine.js) and the exported page."""
 
+import base64
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 import torch
 from torch.nn import functional as F
@@ -17,6 +19,7 @@ from test_engine import BPE_TEXT, DIGITS, fp16_model, run_engine, torch_logits
 from test_export import TEMPLATE
 from test_kv_cache import random_ids
 from tokenizer import BPETokenizer, CharTokenizer
+from wording import PAGES
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROPE = GPTConfig(vocab_size=10, block_size=12, n_embd=24, n_head=3, n_layer=2, dropout=0.0, pos_emb="rope")
@@ -152,3 +155,56 @@ def test_export_writes_a_rope_page(tmp_path):
     assert weights["config"]["pos_emb"] == "rope"
     assert "position_embedding_table.weight" not in weights["tensors"]
     assert "rotary positions" in page
+
+
+def page_model(blob):
+    """A PyTorch model holding exactly the float16 weights a page ships."""
+    model = GPT(GPTConfig(**blob["config"])).eval()
+    sd = {k: torch.from_numpy(np.frombuffer(base64.b64decode(t["b64"]), dtype=np.float16)
+                              .astype(np.float32).reshape(t["shape"]).copy())
+          for k, t in blob["tensors"].items()}
+    model.load_state_dict(sd, strict=False)
+    missing = set(model.state_dict()) - set(sd)
+    assert not any("tril" not in k for k in missing), missing  # only the rebuilt causal masks
+    return model
+
+
+PUBLISHED_ROPE = os.path.join(ROOT, "docs", "rope.html")
+
+
+@pytest.mark.skipif(not os.path.exists(PUBLISHED_ROPE), reason="docs/rope.html not built")
+def test_published_rope_page_is_current():
+    """docs/rope.html carries today's engine, tokenizers and page script, and is a rotary
+    character model with no position table (its checkpoint isn't in git, so this is checked
+    on the built page instead of by rebuilding it)."""
+    page = open(PUBLISHED_ROPE, encoding="utf-8").read()
+    for name in ("engine.js", "tokenizer.js"):
+        assert open(os.path.join(ROOT, "web", name), encoding="utf-8").read() in page, name
+    script = TEMPLATE.split("const UI = {{ui}};")[1]
+    assert "{{" not in script and script in page
+    weights = json.loads(re.search(r'id="weights">(.*?)</script>', page).group(1))
+    assert weights["config"]["pos_emb"] == "rope" and weights["config"]["block_size"] == 64
+    assert weights["tokenizer"]["type"] == "char" and len(weights["tokenizer"]["chars"]) == 65
+    assert not any("position" in k for k in weights["tensors"])
+    assert "rotary positions" in page and '<html lang="en">' in page
+    sample = json.loads(re.search(r'id="sample">(.*?)</script>', page).group(1))
+    assert sample["prompt"] == PAGES["shakespeare"].prompt
+    assert sample["text"].count("\n\n") >= 1 and not sample["text"].endswith("\n")  # whole speeches
+
+
+@node
+@pytest.mark.skipif(not os.path.exists(PUBLISHED_ROPE), reason="docs/rope.html not built")
+def test_published_rope_page_runs_like_pytorch(tmp_path):
+    """The page's own weights give the same logits in the engine as in PyTorch, and its
+    writing session matches the sliding cache past the end of the first window."""
+    page = open(PUBLISHED_ROPE, encoding="utf-8").read()
+    blob = json.loads(re.search(r'id="weights">(.*?)</script>', page).group(1))
+    model = page_model(blob)
+    tok = CharTokenizer(blob["tokenizer"]["chars"])
+    text = ("ROMEO:\nBut, soft! what light through yonder window breaks?\n"
+            "It is the east, and Juliet is the sun.\n")
+    seq = tok.encode(text)
+    assert len(seq) > model.config.block_size  # the session has to slide at least once
+    res = run_engine(blob, [seq[:64]], tmp_path, streams=[seq])
+    torch.testing.assert_close(res["logits"], torch_logits(model, [seq[:64]]), rtol=0, atol=1e-4)
+    torch.testing.assert_close(res["sessionProbs"][0], session_reference(model, seq), rtol=0, atol=1e-5)
