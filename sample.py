@@ -1,11 +1,13 @@
 """
-Generate text from a trained checkpoint.
+Generate text from a trained checkpoint (by default checkpoints/rope.pt, the committed
+rotary-position model; checkpoints/ckpt.pt is the learned-position model it replaced).
 
 Usage:
     python sample.py
     python sample.py --prompt "ROMEO:" --tokens 500 --temperature 0.8
     python sample.py --tokens 5000 --kv-cache    # faster: reuse keys and values between steps
     python sample.py --top-p 0.9                 # nucleus sampling: drop the unlikely tail each step
+    python sample.py --ckpt checkpoints/ckpt.pt  # the learned-position model
 """
 
 import argparse
@@ -19,7 +21,7 @@ from tokenizer import load_tokenizer
 
 def main():
     p = argparse.ArgumentParser(description="Sample from a trained GPT.")
-    p.add_argument("--ckpt", default="checkpoints/ckpt.pt")
+    p.add_argument("--ckpt", default="checkpoints/rope.pt")
     p.add_argument("--prompt", default="\n")
     p.add_argument("--tokens", type=int, default=500)
     p.add_argument("--temperature", type=float, default=1.0, help="<1 = safer, >1 = wilder")
@@ -28,7 +30,8 @@ def main():
                    help="nucleus sampling: only the most likely tokens that together hold this much probability, e.g. 0.9")
     p.add_argument("--num-samples", type=int, default=1)
     p.add_argument("--kv-cache", action="store_true",
-                   help="reuse keys and values between steps; once the window fills, context drops to half of it")
+                   help="reuse keys and values between steps; once the window fills, a rotary model slides "
+                        "it one token along and a learned-position model drops back to the newest half")
     p.add_argument("--device", default="auto")
     p.add_argument("--seed", type=int, default=None)
     args = p.parse_args()

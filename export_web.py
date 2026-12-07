@@ -11,11 +11,10 @@ the language and wording (wording.py): English for Shakespeare, or Bahasa Melayu
 for a model trained on prepare_malay.py's text.
 
 Usage:
-    python export_web.py
-    python export_web.py --ckpt checkpoints/ckpt.pt --out docs/index.html
+    python export_web.py                     # docs/index.html from checkpoints/rope.pt
+    python export_web.py --ckpt checkpoints/ckpt.pt --out docs/learned.html
     python export_web.py --ckpt checkpoints/bpe/ckpt.pt --out docs/bpe.html
     python export_web.py --page malay --ckpt checkpoints/malay_bpe/ckpt.pt --out docs/malay.html
-    python export_web.py --ckpt checkpoints/rope/ckpt.pt --out docs/rope.html
 """
 
 import argparse
@@ -34,9 +33,12 @@ from tokenizer import load_tokenizer
 from wording import PAGES, PageFacts, fields
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COMMITTED_CKPT = os.path.join(HERE, "checkpoints", "ckpt.pt")
-# The committed checkpoint was saved before train.py recorded how long it trained and on what.
-COMMITTED_TRAINING = "5,000 steps, 10 min, 2-core CPU"
+# The main demo runs the committed rotary-position model; the learned-position model it
+# replaced is still committed, as the baseline the results compare against.
+DEFAULT_CKPT = os.path.join(HERE, "checkpoints", "rope.pt")
+LEARNED_CKPT = os.path.join(HERE, "checkpoints", "ckpt.pt")
+# The learned checkpoint was saved before train.py recorded how long it trained and on what.
+LEARNED_TRAINING = "5,000 steps, 10 min, 2-core CPU"
 
 
 def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dict:
@@ -125,7 +127,7 @@ def fill_template(page: str, fields: dict) -> str:
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--ckpt", default=COMMITTED_CKPT)
+    p.add_argument("--ckpt", default=DEFAULT_CKPT)
     p.add_argument("--out", default=os.path.join(HERE, "docs", "index.html"))
     p.add_argument("--page", choices=PAGES.keys(), default="shakespeare",
                    help="the page's language and wording: shakespeare (English) or malay (Bahasa Melayu)")
@@ -175,8 +177,8 @@ def main():
             print(f"skipping bits per character, could not read the dataset: {e}")
     training = args.training
     if training is None:
-        old = "minutes" not in ckpt and os.path.abspath(args.ckpt) == COMMITTED_CKPT
-        training = COMMITTED_TRAINING if old else training_summary(ckpt)
+        old = "minutes" not in ckpt and os.path.abspath(args.ckpt) == LEARNED_CKPT
+        training = LEARNED_TRAINING if old else training_summary(ckpt)
     text_fields = page_text(model, tok.state(), ckpt, training, val_stats, args.page, prompt)
 
     def embed(obj):

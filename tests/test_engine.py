@@ -147,9 +147,16 @@ def page_json(page, element_id):
     return json.loads(page[start : page.index("</script>", start)].replace("<\\/", "</"))
 
 
-def test_export_builds_a_fused_page(tmp_path):
-    out = tmp_path / "index.html"
-    subprocess.run([sys.executable, os.path.join(ROOT, "export_web.py"), "--out", str(out)], check=True, cwd=ROOT)
+@pytest.mark.parametrize("ckpt, published", [
+    (None, "index.html"),           # the default: checkpoints/rope.pt, the main page's model
+    ("ckpt.pt", "learned.html"),   # the learned-position model, saved with per-head weights
+])
+def test_export_builds_a_fused_page(tmp_path, ckpt, published):
+    out = tmp_path / published
+    cmd = [sys.executable, os.path.join(ROOT, "export_web.py"), "--out", str(out)]
+    if ckpt:
+        cmd += ["--ckpt", os.path.join(ROOT, "checkpoints", ckpt)]
+    subprocess.run(cmd, check=True, cwd=ROOT)
     page = out.read_text(encoding="utf-8")
     weights = page_json(page, "weights")
     assert "blocks.0.sa.qkv.weight" in weights["tensors"]
@@ -158,8 +165,8 @@ def test_export_builds_a_fused_page(tmp_path):
     for name in ["__WEIGHTS__", "__SAMPLE__", "__ENGINE__", "__TOKENIZER__"]:
         assert name not in page
     assert "function createTokenizer" in page and "function createGPT" in page
-    # the committed demo is what the exporter builds today, byte for byte
-    with open(os.path.join(ROOT, "docs", "index.html"), encoding="utf-8") as f:
+    # the published page is what the exporter builds today, byte for byte
+    with open(os.path.join(ROOT, "docs", published), encoding="utf-8") as f:
         assert page == f.read()
 
 

@@ -95,8 +95,8 @@ def test_bpe_app_writes_decoded_tokens():
 
 
 def test_describe(committed):
-    model, tok = committed
-    assert "0.82M-parameter" in app.describe(model, tok)
+    model, tok = committed  # the rotary model: 808,513 parameters, no position table
+    assert "0.81M-parameter" in app.describe(model, tok)
     assert "one character at a time" in app.describe(model, tok)
     model, tok = tiny_bpe()
     text = app.describe(model, tok)

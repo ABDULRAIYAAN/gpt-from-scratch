@@ -7,7 +7,8 @@ split across two BPE tokens is only shown once it is complete.
 
 Usage:
     pip install gradio
-    python app.py                                    # committed character model
+    python app.py                                    # committed rotary-position character model
+    python app.py --ckpt checkpoints/ckpt.pt         # the learned-position model it replaced
     python app.py --ckpt checkpoints/bpe/ckpt.pt     # a BPE model
     GPT_CKPT=checkpoints/bpe/ckpt.pt python app.py   # the same, e.g. on a Space
     # then open http://127.0.0.1:7860
@@ -22,7 +23,7 @@ from model import GPT, GPTConfig
 from tokenizer import CharTokenizer, load_tokenizer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_CKPT = os.path.join(HERE, "checkpoints", "ckpt.pt")
+DEFAULT_CKPT = os.path.join(HERE, "checkpoints", "rope.pt")  # what docs/index.html runs too
 YIELD_EVERY = 8  # send the page an update every 8 new characters
 
 

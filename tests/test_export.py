@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import export_web
-from export_web import COMMITTED_CKPT, COMMITTED_TRAINING, fill_template, page_text, training_summary
+from export_web import LEARNED_CKPT, LEARNED_TRAINING, fill_template, page_text, training_summary
 from model import GPT, GPTConfig
 from tokenizer import BPETokenizer, load_tokenizer
 from wording import PAGES, chip_buttons, malay_training, trim_play, trim_prose
@@ -22,8 +22,8 @@ TEXT = ("ROMEO:\nBut, soft! what light through yonder window breaks?\n"
         "It is the east, and Juliet is the sun.\n\n") * 4
 
 
-def committed():
-    ckpt = torch.load(COMMITTED_CKPT, map_location="cpu")
+def learned():
+    ckpt = torch.load(LEARNED_CKPT, map_location="cpu")
     model = GPT(GPTConfig(**ckpt["model_config"]))
     model.load_state_dict(ckpt["model"])
     return model, load_tokenizer(ckpt), ckpt
@@ -44,8 +44,8 @@ STATS = {"chars_per_token": 1.88, "bits_per_char": 2.1771}
 def test_every_placeholder_is_filled(page):
     """page_text() fills exactly the placeholders the template has, for both tokenizers and every page."""
     in_template = set(re.findall(r"\{\{(\w+)\}\}", TEMPLATE))
-    model, tok, ckpt = committed()
-    assert set(page_text(model, tok.state(), ckpt, COMMITTED_TRAINING, None, page)) == in_template
+    model, tok, ckpt = learned()
+    assert set(page_text(model, tok.state(), ckpt, LEARNED_TRAINING, None, page)) == in_template
     model, tok, ckpt = bpe_model()
     for stats in (STATS, None):
         page_html = fill_template(TEMPLATE, page_text(model, tok.state(), ckpt, training_summary(ckpt), stats, page))
@@ -53,9 +53,9 @@ def test_every_placeholder_is_filled(page):
 
 
 def test_character_page_keeps_its_wording():
-    """The committed model's page says exactly what it always did."""
-    model, tok, ckpt = committed()
-    page = fill_template(TEMPLATE, page_text(model, tok.state(), ckpt, COMMITTED_TRAINING, None))
+    """The learned-position model's page (docs/learned.html, the old main page) says exactly what it always did."""
+    model, tok, ckpt = learned()
+    page = fill_template(TEMPLATE, page_text(model, tok.state(), ckpt, LEARNED_TRAINING, None))
     for text in [
         "one character at a time. Watch which letters it is weighing up",
         '<button type="button" id="one">Next letter</button>',
@@ -190,8 +190,8 @@ def test_malay_page_is_in_malay():
 
 def test_malay_character_page():
     """A Malay character model gets character wording, and no Shakespeare bigram comparison."""
-    model, tok, ckpt = committed()
-    page = fill_template(TEMPLATE, page_text(model, tok.state(), ckpt, COMMITTED_TRAINING, None, "malay"))
+    model, tok, ckpt = learned()
+    page = fill_template(TEMPLATE, page_text(model, tok.state(), ckpt, LEARNED_TRAINING, None, "malay"))
     assert '<button type="button" id="one">Huruf seterusnya</button>' in page
     assert "<strong>Hanya mengenali 65 aksara:</strong>" in page
     assert "<dt>Loss pengesahan</dt><dd>1.60</dd>" in page and "bigram" not in page

@@ -169,15 +169,16 @@ def page_model(blob):
     return model
 
 
-PUBLISHED_ROPE = os.path.join(ROOT, "docs", "rope.html")
+MAIN_PAGE = os.path.join(ROOT, "docs", "index.html")
+ROPE_PAGE = os.path.join(ROOT, "docs", "rope.html")
+MAIN_CKPT = os.path.join(ROOT, "checkpoints", "rope.pt")
 
 
-@pytest.mark.skipif(not os.path.exists(PUBLISHED_ROPE), reason="docs/rope.html not built")
-def test_published_rope_page_is_current():
-    """docs/rope.html carries today's engine, tokenizers and page script, and is a rotary
-    character model with no position table (its checkpoint isn't in git, so this is checked
-    on the built page instead of by rebuilding it)."""
-    page = open(PUBLISHED_ROPE, encoding="utf-8").read()
+def test_main_page_is_the_rotary_model():
+    """docs/index.html runs the committed rotary checkpoint: a 65-character model with
+    pos_emb "rope", a 64-character window and no position table, with whole speeches in its
+    sample. (test_engine.py checks that it rebuilds from checkpoints/rope.pt byte for byte.)"""
+    page = open(MAIN_PAGE, encoding="utf-8").read()
     for name in ("engine.js", "tokenizer.js"):
         assert open(os.path.join(ROOT, "web", name), encoding="utf-8").read() in page, name
     script = TEMPLATE.split("const UI = {{ui}};")[1]
@@ -187,17 +188,29 @@ def test_published_rope_page_is_current():
     assert weights["tokenizer"]["type"] == "char" and len(weights["tokenizer"]["chars"]) == 65
     assert not any("position" in k for k in weights["tensors"])
     assert "rotary positions" in page and '<html lang="en">' in page
+    assert "<dt>Parameters</dt><dd>808,513</dd>" in page
+    ckpt = torch.load(MAIN_CKPT, map_location="cpu", weights_only=False)
+    assert weights["step"] == ckpt["step"] and weights["val_loss"] == ckpt["val_loss"]
     sample = json.loads(re.search(r'id="sample">(.*?)</script>', page).group(1))
     assert sample["prompt"] == PAGES["shakespeare"].prompt
     assert sample["text"].count("\n\n") >= 1 and not sample["text"].endswith("\n")  # whole speeches
 
 
+def test_old_rope_page_sends_visitors_to_the_main_page():
+    """docs/rope.html was the rotary model's own page; now that the main page runs that model,
+    it is a small redirect to index.html instead of a 2 MB copy, so old links keep working."""
+    page = open(ROPE_PAGE, encoding="utf-8").read()
+    assert len(page) < 2000 and "weights" not in page
+    assert '<meta http-equiv="refresh" content="0; url=index.html">' in page
+    assert '<link rel="canonical" href="index.html">' in page
+    assert '<a href="index.html">' in page
+
+
 @node
-@pytest.mark.skipif(not os.path.exists(PUBLISHED_ROPE), reason="docs/rope.html not built")
-def test_published_rope_page_runs_like_pytorch(tmp_path):
+def test_main_page_runs_like_pytorch(tmp_path):
     """The page's own weights give the same logits in the engine as in PyTorch, and its
     writing session matches the sliding cache past the end of the first window."""
-    page = open(PUBLISHED_ROPE, encoding="utf-8").read()
+    page = open(MAIN_PAGE, encoding="utf-8").read()
     blob = json.loads(re.search(r'id="weights">(.*?)</script>', page).group(1))
     model = page_model(blob)
     tok = CharTokenizer(blob["tokenizer"]["chars"])

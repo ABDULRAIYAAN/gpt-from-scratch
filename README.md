@@ -11,9 +11,9 @@ Built by following Andrej Karpathy's YouTube lecture [Let's build GPT: from scra
 ## Highlights
 
 - **Every Transformer component written by hand:** attention heads, causal mask, multi-head attention, feed-forward layers, residual connections and LayerNorm. No `nn.Transformer`, no pretrained weights.
-- **Trained from scratch** on the 1.1M-character Tiny Shakespeare dataset. The small model (0.82M parameters) trains in 10 minutes on a laptop CPU.
+- **Trained from scratch** on the 1.1M-character Tiny Shakespeare dataset. The small model (0.81M parameters) trains in about 13 minutes on a laptop CPU.
 - **Runs in the browser:** the forward pass is ported to plain JavaScript, with a key/value cache. Its outputs match PyTorch to within 0.000003.
-- **Shows its thinking:** the demo shows live next-character probabilities, an attention map over the last 64 characters, and a step mode where you pick the next character yourself.
+- **Shows its thinking:** the demo shows live next-character probabilities, an attention map over the last 64 characters (the window slides along with the text, thanks to rotary position embeddings), and a step mode where you pick the next character yourself.
 
 ## Results
 
@@ -21,10 +21,11 @@ Built by following Andrej Karpathy's YouTube lecture [Let's build GPT: from scra
 |---|---|---|---|---|
 | Random guessing | 0 | 4.17 | | |
 | Bigram baseline (`bigram.py`) | 4,225 | 2.49 | CPU | ~10 s |
-| **GPT, `small` config** | **816,705** | **1.60** | 2-core CPU | 10 min |
+| GPT, `small` config, learned positions (`checkpoints/ckpt.pt`) | 816,705 | 1.60 | 2-core CPU | 10 min |
+| **GPT, `small` config, rotary positions (`checkpoints/rope.pt`, the main model)** | **808,513** | **1.57** | 2-core CPU | 13 min |
 | GPT, `full` config | 10.8M | ~1.48 (lecture result) | GPU | ~30-60 min on a Colab T4 |
 
-Loss is cross-entropy over the 65-character vocabulary (lower is better). The full training log is in [`results/train_log.txt`](results/train_log.txt).
+Loss is cross-entropy over the 65-character vocabulary (lower is better), estimated from random validation batches at the saved step. On the whole validation split the two GPT checkpoints score 2.327 and 2.263 bits per character, and 2.272 against 2.198 when the text is read the way the demo writes it (see [Rotary position embeddings](#rotary-position-embeddings)). The rotary model is the one `sample.py`, `app.py` and the browser demo use; the learned-position model is kept as the baseline most of the comparisons below were measured against. The training logs are in [`results/train_log.txt`](results/train_log.txt) and [`results/rope_demo_eval.txt`](results/rope_demo_eval.txt).
 
 ### Characters vs byte-pair encoding
 
@@ -47,7 +48,7 @@ The BPE model needs 6.4% fewer bits per character. Part of that comes from seein
 | Warmup + cosine decay | 1e-5 -> 1e-3 -> 1e-4 | off | 1.5756 | **2.273** | 11.7 min |
 | Warmup + cosine decay, clipped | 1e-5 -> 1e-3 -> 1e-4 | 1.0 | 1.5755 | **2.273** | 11.7 min |
 
-The schedule takes 2.9% off the bits per character for the same number of steps and no extra compute (2.0% averaged over four seeds; see [Seed-to-seed spread](#seed-to-seed-spread)). Clipping the gradient norm to 1.0 made no measurable difference here: the average norm before clipping stayed between 0.96 and 1.14 for the whole run, and the losses track the unclipped run closely at every eval. The cosine run's training log is in [`results/train_log_cosine.txt`](results/train_log_cosine.txt). (The committed checkpoint scores 2.327 with a constant rate; it was trained before the attention heads were batched, which changed the random starting weights, so the constant run above is the like-for-like baseline.)
+The schedule takes 2.9% off the bits per character for the same number of steps and no extra compute (2.0% averaged over four seeds; see [Seed-to-seed spread](#seed-to-seed-spread)). Clipping the gradient norm to 1.0 made no measurable difference here: the average norm before clipping stayed between 0.96 and 1.14 for the whole run, and the losses track the unclipped run closely at every eval. The cosine run's training log is in [`results/train_log_cosine.txt`](results/train_log_cosine.txt). (The learned-position checkpoint, `checkpoints/ckpt.pt`, scores 2.327 with a constant rate; it was trained before the attention heads were batched, which changed the random starting weights, so the constant run above is the like-for-like baseline.)
 
 ### Weight tying
 
@@ -88,7 +89,7 @@ The pick costs about 0.011 bits per character when it goes wrong, about one seed
 
 ### How much of the context window it uses
 
-`evaluate.py --by-context` splits the full-split score by how many characters each prediction could see. Scored with back-to-back 64-character windows (the default, the same conditions as training), every context length from 1 to 64 gets the same number of targets, so the committed model's 2.327 bits per character breaks down as:
+`evaluate.py --by-context` splits the full-split score by how many characters each prediction could see. Scored with back-to-back 64-character windows (the default, the same conditions as training), every context length from 1 to 64 gets the same number of targets, so the learned-position checkpoint's 2.327 bits per character breaks down as:
 
 | Context (chars) | 1 | 2 | 3-4 | 5-8 | 9-16 | 17-32 | 33-64 |
 |---|---|---|---|---|---|---|---|
@@ -120,7 +121,7 @@ If the character model gets nothing from characters more than about 32 back, tra
 | The last 32 characters for both (`--window 32 --stride 1`) | 1337 | 2.270 | 2.252 | -0.018 |
 | | 1 | **2.258** | 2.267 | +0.009 |
 
-The default score makes the short window look worse, but that is the scoring, not the model: with back-to-back windows half of the 32-window model's targets see 16 characters or fewer, against a quarter for the 64-window model. Bucket by bucket (`--by-context chars`), the 32-window model is level with or better than the 64-window one at every length it has, except 9-16 characters on seed 1. Text generation always has a full window once it gets going, which is what `--stride 1` measures, and there the 32-character window is 0.016 bits per character better on average, which is inside the seed-to-seed noise. The clearest result is that the 64-window model itself scores better when it is only given the last 32 characters (2.270 against 2.278, and 2.258 against 2.273), so the far half of its window doesn't just go unused, it hurts slightly. The 32-window runs also trained a little faster: 14.3 against 16.2 minutes for seed 1337, and 17.7 against 19.1 for seed 1, which shared the CPU with the test suite for part of the run. I kept 64 as the default so the committed checkpoint and the demo stay as they are. The logs and every table are in [`results/window_eval.txt`](results/window_eval.txt).
+The default score makes the short window look worse, but that is the scoring, not the model: with back-to-back windows half of the 32-window model's targets see 16 characters or fewer, against a quarter for the 64-window model. Bucket by bucket (`--by-context chars`), the 32-window model is level with or better than the 64-window one at every length it has, except 9-16 characters on seed 1. Text generation always has a full window once it gets going, which is what `--stride 1` measures, and there the 32-character window is 0.016 bits per character better on average, which is inside the seed-to-seed noise. The clearest result is that the 64-window model itself scores better when it is only given the last 32 characters (2.270 against 2.278, and 2.258 against 2.273), so the far half of its window doesn't just go unused, it hurts slightly. The 32-window runs also trained a little faster: 14.3 against 16.2 minutes for seed 1337, and 17.7 against 19.1 for seed 1, which shared the CPU with the test suite for part of the run. I kept 64 as the default window. The logs and every table are in [`results/window_eval.txt`](results/window_eval.txt).
 
 ### Rotary position embeddings
 
@@ -136,7 +137,7 @@ The default score makes the short window look worse, but that is the scoring, no
 
 Rotary positions won on both seeds and every way of scoring, with 1% fewer parameters, though the gap moves a lot between the two seeds (0.056 and 0.020 bits on the default score), so two seeds only pin it down roughly. The gap is biggest when every prediction gets a full window, and `--by-context chars` shows why: the rotary models are 0.03-0.06 bits worse with only 2-4 characters of context, and 0.03-0.07 better from 17 characters on, the part of the window the learned model gets nothing from (see [above](#how-much-of-the-context-window-it-uses)). My guess is that a learned position vector tells the model it is at the start of a window, which rotation can't, since it only gives distances.
 
-The sliding cache costs nothing: scoring through it matches the full-window score to 0.001 bits, so the extra history left in deeper layers' cached keys neither helps nor hurts, and cached sampling gets full-window quality on every token instead of 32 to 64 characters. It is slower per step, though, because every cached key is rotated again for its new place each time the window moves: 0.92 ms per token against 0.76 for the learned model's cache (1,000 tokens, best of 3), and training took 10-13% longer (19.6 against 17.8 minutes, 15.6 against 13.8). The main browser demo still uses the committed learned-position checkpoint, but `web/engine.js` can now run a RoPE checkpoint too, and there its writing session slides instead of restarting (about 1.3 ms per token in Node against 1.5-1.8 for the learned model, which re-primes 32 characters every 32). The seed-1337 rotary model runs on its own page, [`docs/rope.html`](docs/rope.html) (see [below](#web-app-and-browser-demo)). The training logs, every table and a cached sample from the rotary model are in [`results/rope_eval.txt`](results/rope_eval.txt), and its training log alone in [`results/train_log_rope.txt`](results/train_log_rope.txt).
+The sliding cache costs nothing: scoring through it matches the full-window score to 0.001 bits, so the extra history left in deeper layers' cached keys neither helps nor hurts, and cached sampling gets full-window quality on every token instead of 32 to 64 characters. It is slower per step, though, because every cached key is rotated again for its new place each time the window moves: 0.92 ms per token against 0.76 for the learned model's cache (1,000 tokens, best of 3), and training took 10-13% longer (19.6 against 17.8 minutes, 15.6 against 13.8). The seed-1337 rotary model, retrained for the same 5,000 steps as the learned one, is now the committed main model, `checkpoints/rope.pt`: `sample.py`, `app.py` and the browser demo all use it. Scored the way the demo writes (`--kv-cache`) it is 0.074 bits per character better than the learned checkpoint it replaced (2.198 against 2.272), and in the browser its writing session slides instead of restarting (about 1.3 ms per token in Node against 1.5-1.8 for the learned model, which re-primes 32 characters every 32). The training logs, every table and a cached sample from the rotary model are in [`results/rope_eval.txt`](results/rope_eval.txt), and its training log alone in [`results/train_log_rope.txt`](results/train_log_rope.txt).
 
 ### Malay text
 
@@ -157,7 +158,7 @@ The Malay BPE model also runs in the browser, on a page written in Bahasa Melayu
 
 ### Sampling: temperature, top-k and top-p
 
-The validation score says how good the model's probabilities are; how the text reads also depends on how those probabilities are sampled. With `--top-p` (nucleus sampling, see [More options](#more-options)) I measured both sides of the trade-off on the committed model: how many of the 65 characters the nucleus keeps on the validation split, and what 40,000 generated characters per setting (8 rows of 5,000, seed 1337, `--kv-cache`) look like. "Real words" is the share of generated words (runs of letters, lowercased) that appear in the training split, "distinct" is distinct words over all words, and "bits/char" is the plain model's own surprise at the text it wrote.
+The validation score says how good the model's probabilities are; how the text reads also depends on how those probabilities are sampled. With `--top-p` (nucleus sampling, see [More options](#more-options)) I measured both sides of the trade-off on the learned-position checkpoint (`checkpoints/ckpt.pt`): how many of the 65 characters the nucleus keeps on the validation split, and what 40,000 generated characters per setting (8 rows of 5,000, seed 1337, `--kv-cache`) look like. "Real words" is the share of generated words (runs of letters, lowercased) that appear in the training split, "distinct" is distinct words over all words, and "bits/char" is the plain model's own surprise at the text it wrote.
 
 | Setting | Real words | Distinct | Bits/char of its own text |
 |---|---|---|---|
@@ -171,14 +172,25 @@ The validation score says how good the model's probabilities are; how the text r
 
 At top-p 0.9 the nucleus keeps 6.3 characters on average (median 4, at most 32), and a single character for 19.6% of predictions, so the cut really does adapt to how sure the model is. Every way of cutting the tail moves along the same line, though: more real words, fewer distinct ones. Top-p 0.95 beats top-k 10 slightly on both counts, but top-p 0.9 and temperature 0.8 land in about the same place. So top-p is a cleaner knob, not a free improvement. Full output in [`results/top_p.txt`](results/top_p.txt).
 
-A sample from the small model, given the prompt `ROMEO:`:
+A sample from the main model (`python sample.py --prompt "ROMEO:" --temperature 0.8 --tokens 300 --kv-cache --seed 1337`):
 
 ```
 ROMEO:
-My son, instruction, or this father,
-Now the brother salls of the of a present,
-Which the brother's princes, and which she shall strain,
-Take that thy begger and sign's let on
+O doubt of the parlow king!
+
+DUKE VINCENTIO:
+Sweet Contager:
+But it not your highness upon him.
+
+LADY CAPULET:
+By my remainted bold this.
+
+BOPEY:
+What is so I do not anger that we would thou rescent.
+
+KING RICHARD II:
+What saw thee great fair what you know
+Is not is my faoth be untime and heart.
 ```
 
 It has learned the play format, line lengths, punctuation and many real words from raw characters alone. The meaning does not hold together, which is expected at this size (see [Limitations](#limitations)).
@@ -188,12 +200,12 @@ It has learned the play format, line lengths, punctuation and many real words fr
 ```bash
 pip install -r requirements.txt
 
-python sample.py --prompt "ROMEO:" --temperature 0.8   # use the trained model
+python sample.py --prompt "ROMEO:" --temperature 0.8   # use the trained model (checkpoints/rope.pt)
 python bigram.py                                       # baseline, ~10 seconds
-python train.py --config small                         # train the GPT on CPU, ~10 minutes
+python train.py --config small --pos-emb rope --max-iters 5000 --out checkpoints/mine   # train it yourself on CPU, ~13 minutes
 ```
 
-The dataset downloads automatically on first run, and the trained small model is included at `checkpoints/ckpt.pt`.
+The dataset downloads automatically on first run. Two trained small models are included: `checkpoints/rope.pt`, the rotary-position model that `sample.py`, `app.py` and the demo use by default, and `checkpoints/ckpt.pt`, the learned-position model it replaced, which `evaluate.py` scores by default and the comparisons below use as their baseline (`python sample.py --ckpt checkpoints/ckpt.pt` samples from it).
 
 ### More options
 
@@ -217,7 +229,7 @@ python evaluate.py --by-context                                      # the same 
 python evaluate.py checkpoints/ckpt.pt checkpoints/bpe/ckpt.pt --by-context chars   # context counted in characters, side by side
 python train.py --config small --block-size 32 --batch-size 64 --out checkpoints/window/block32   # a 32-character window
 python evaluate.py checkpoints/ckpt.pt checkpoints/window/block32/final.pt --window 32 --stride 1   # the same 32 characters of context for both
-python evaluate.py --kv-cache checkpoints/ckpt.pt checkpoints/rope/ckpt.pt   # score the text the way cached sampling reads it
+python evaluate.py --kv-cache checkpoints/ckpt.pt checkpoints/rope.pt   # score the text the way cached sampling reads it
 python seeds.py --seeds 1 2 3 --out checkpoints/seeds/cosine -- --config small --max-iters 5000 --lr-schedule cosine
 python seeds.py --pick both --ckpts checkpoints/seeds/cosine/seed*/ckpt.pt   # best-estimated step against the last step
 python train.py --config small --no-full-eval                       # skip scoring the checkpoints on the whole validation split
@@ -263,10 +275,10 @@ pip install gradio
 python app.py                       # Gradio app at http://127.0.0.1:7860
 python app.py --ckpt checkpoints/bpe/ckpt.pt   # the app with a BPE model (or set GPT_CKPT)
 
-python export_web.py                # rebuild docs/index.html from checkpoints/ckpt.pt
+python export_web.py                # rebuild docs/index.html from checkpoints/rope.pt
+python export_web.py --ckpt checkpoints/ckpt.pt --out docs/learned.html   # the learned-position model's page
 python export_web.py --ckpt checkpoints/bpe/ckpt.pt --out docs/bpe.html   # the same page for a BPE model
 python export_web.py --page malay --ckpt checkpoints/malay_bpe/ckpt.pt --out docs/malay.html   # in Bahasa Melayu
-python export_web.py --ckpt checkpoints/rope/demo/ckpt.pt --out docs/rope.html   # a rotary-position model, which slides its window
 ```
 
 The app rebuilds whichever tokenizer the checkpoint was trained with. The length slider counts characters for both, so a BPE model gets there in about half as many steps, and generated tokens go through a streaming decoder (`tokenizer.decoder()`), so a character whose bytes are split across two tokens only appears once it is complete. The character model drops prompt characters it doesn't know; the BPE model reads raw bytes and keeps the prompt as typed.
@@ -283,13 +295,13 @@ The page's wording and spec table come from the checkpoint too (`page_text` in `
 
 [`docs/bpe.html`](docs/bpe.html) is the BPE model from the comparison above (512 tokens, 931,584 parameters), built this way. Its checkpoint isn't in git, so to rebuild it, train it first with `python train.py --config small --tokenizer bpe --max-iters 5000 --eval-interval 500 --out checkpoints/bpe`.
 
-[`docs/rope.html`](docs/rope.html) is the same page running a rotary-position character model (808,513 parameters, no position table), trained for the same 5,000 steps as the committed one: `python train.py --config small --pos-emb rope --max-iters 5000 --eval-interval 500 --out checkpoints/rope/demo` (13 minutes on the 2-core CPU), then the export command above. Its writing session slides one character at a time once the window is full, so every guess sees the last 64 characters, where the main page drops back to the newest 32 every 32 characters. Scored the way each page actually writes (`evaluate.py --kv-cache`), it is 0.074 bits per character better than the main page's model, 2.198 against 2.272, and 0.064 better on the default score (2.263 against 2.327). Both are in [`results/rope_demo_eval.txt`](results/rope_demo_eval.txt).
+The main page, [`docs/index.html`](docs/index.html), runs the rotary-position model (`checkpoints/rope.pt`, 808,513 parameters, no position table). It was trained with `python train.py --config small --pos-emb rope --max-iters 5000 --eval-interval 500` (13 minutes on the 2-core CPU), the same 5,000 steps as the learned model before it, with seed 1337. Its writing session slides one character at a time once the window is full, so every guess sees the last 64 characters, where the learned model's page drops back to the newest 32 every 32 characters. Scored the way each page actually writes (`evaluate.py --kv-cache`), it is 0.074 bits per character better, 2.198 against 2.272, and 0.064 better on the default score (2.263 against 2.327). Both are in [`results/rope_demo_eval.txt`](results/rope_demo_eval.txt). The learned-position model's page is still there as [`docs/learned.html`](docs/learned.html), byte for byte the old main page, and [`docs/rope.html`](docs/rope.html), where the rotary model ran before it took over, now just sends visitors to the main page.
 
 Checkpoints saved before the attention heads were batched (one key/query/value layer per head) still load: `GPT.load_state_dict` converts them to the fused layout, and `web/engine.js` accepts either layout.
 
-`--kv-cache` keeps each token's attention keys and values instead of rerunning the whole context window for every new token, so a step costs one position of compute. On a 2-core CPU, sampling 1,000 tokens went from 1.70 to 0.78 ms per token for the small model (2.2x) and from 28.9 to 3.2 ms for the `full` architecture (9.2x, random weights, since no full checkpoint is trained yet). The samples are exactly the same until the context window fills. After that, because the position embeddings are absolute, the cache can't slide along with the text, so it starts again from the newest half of the window, the same rule the browser engine uses (a `--pos-emb rope` model slides instead; see [Rotary position embeddings](#rotary-position-embeddings)). The model then sees 32 to 64 characters instead of always 64; on the validation split that scores 2.272 bits per character against 2.281 for the full sliding window, so the shorter context costs nothing on this model.
+`--kv-cache` keeps each token's attention keys and values instead of rerunning the whole context window for every new token, so a step costs one position of compute. On a 2-core CPU, sampling 1,000 tokens went from 1.70 to 0.78 ms per token for the small model (2.2x) and from 28.9 to 3.2 ms for the `full` architecture (9.2x, random weights, since no full checkpoint is trained yet). The samples are exactly the same until the context window fills. After that, a learned-position model (`--ckpt checkpoints/ckpt.pt`) can't slide the cache along with the text, because its position embeddings are absolute, so it starts again from the newest half of the window, the same rule the browser engine uses (the default rotary model slides instead; see [Rotary position embeddings](#rotary-position-embeddings)). The model then sees 32 to 64 characters instead of always 64; on the validation split that scores 2.272 bits per character against 2.281 for the full sliding window, so the shorter context costs nothing on that model.
 
-`docs/index.html`, `docs/bpe.html`, `docs/rope.html` and `docs/malay.html` are single static files with the weights embedded, so they can be opened locally or served with GitHub Pages.
+`docs/index.html`, `docs/learned.html`, `docs/bpe.html` and `docs/malay.html` are single static files with the weights embedded, so they can be opened locally or served with GitHub Pages.
 
 ### Tests
 
@@ -298,13 +310,14 @@ pip install pytest
 python -m pytest tests
 ```
 
-The tests check that the batched attention gives the same outputs as the original per-head version, that `evaluate.py` scores every validation token exactly once (and matches a one-token-at-a-time reference), that its loss by context length adds up to the total and puts every target under the context it really had (checked one forward pass per target, for back-to-back windows and for `--stride 1`), that counting that context in characters changes nothing for the character model and, for BPE, matches decoding each target's context by hand and adds back up to the overall bits per character, that `--window` caps every target's context (checked one forward pass per target) and scores exactly like the same weights with a shorter position table, that the learning-rate schedule warms up, decays to its floor and stays constant when it is off (and that `train.py` runs end to end with it and gradient clipping), that tied weights are one tensor that gets the sum of both gradients, stay tied through an optimizer step and a save and load, and run the same in the browser engine, that the same seed trains exactly the same weights (and another seed doesn't) and `seeds.py` trains, scores and resumes a sweep, that `train.py` keeps both the best-estimated step and the last step and `seeds.py --pick both` compares them, that the full-split score `train.py` saves in each checkpoint is exactly what `evaluate.py` gives (and that scoring it doesn't change the sample written afterwards), that `seeds.py` scores the last step by default, that a run stopped part-way and continued with `--resume` ends with exactly the same checkpoints, history, score and sample as an uninterrupted one (for the default recipe, warmup + cosine with clipping, and BPE with tied weights), that `--resume` refuses different settings or a different text and starts from step 0 when there is nothing to resume, that `seeds.py` carries on a seed that was cut off instead of skipping it, that `checkpoints/ckpt.pt` still loads, that `prepare_malay.py` keeps only the prose of an article (stopping at every end section, with ASCII punctuation and no empty template brackets), interleaves pages without ever passing the target length, asks the API for the right rows and retries, and writes a text `train.py` can use (without touching the network), that top-p keeps exactly the fewest most likely tokens reaching `top_p` (whatever the token order, row by row, always including the top one), that `generate()` with top-p only ever picks tokens from that step's nucleus, at their renormalised rates, and samples exactly as before with `top_p=1.0`, that the key/value cache gives the same logits as a full forward pass (and the same window rule, step by step, as the browser engine), that rotary embeddings keep every vector's length, turn each pair at its own frequency (checked against complex multiplication) and make scores depend only on the distance between query and key, that a RoPE model has no position table, is causal and still tells word order apart, that its sliding cache gives, step by step, exactly the logits of banded sliding-window attention over the whole text with one ordinary forward pass, that `evaluate.py --kv-cache` scores what cached sampling sees for both kinds of position (and the ordinary score while the text fits in one window), that learned positions still build the same starting weights and keep the half-window rule, that `train.py --pos-emb rope` trains, saves and samples one, that the browser engine runs a RoPE model with the same logits as PyTorch (character and BPE), slides its writing session through 600 tokens with the same probabilities as the PyTorch sliding cache at every step while its attention view always shows the last full window, that `export_web.py` exports one with `pos_emb` set and no position table, and that the published `docs/rope.html` is built from today's engine and script and runs its own float16 weights with the same logits as PyTorch, sliding its writing session past the first window with the same probabilities as the PyTorch cache, that the browser engine's top-p keeps exactly the tokens `top_p_filter` keeps, only ever picks from them, and with top-p off draws exactly as before (and that the app passes its slider through to `generate()`), that the JavaScript engine matches PyTorch for both weight layouts and both tokenizers (including encoding prompts and streaming text back), that `export_web.py` builds a page from a BPE checkpoint that talks about tokens (and rebuilds the committed `docs/index.html` byte for byte, with its character wording unchanged), that the Malay page fills every placeholder and every string the page's script reads, has no English left where a visitor can read it, escapes the prompt, ends its sample on a full sentence and is built from today's engine and script, and that the JavaScript tokenizers give the same chunks, ids and decoded text as the Python ones, on the whole of Tiny Shakespeare and on awkward Unicode (the JavaScript tests need Node.js and are skipped without it).
+The tests check that the batched attention gives the same outputs as the original per-head version, that `evaluate.py` scores every validation token exactly once (and matches a one-token-at-a-time reference), that its loss by context length adds up to the total and puts every target under the context it really had (checked one forward pass per target, for back-to-back windows and for `--stride 1`), that counting that context in characters changes nothing for the character model and, for BPE, matches decoding each target's context by hand and adds back up to the overall bits per character, that `--window` caps every target's context (checked one forward pass per target) and scores exactly like the same weights with a shorter position table, that the learning-rate schedule warms up, decays to its floor and stays constant when it is off (and that `train.py` runs end to end with it and gradient clipping), that tied weights are one tensor that gets the sum of both gradients, stay tied through an optimizer step and a save and load, and run the same in the browser engine, that the same seed trains exactly the same weights (and another seed doesn't) and `seeds.py` trains, scores and resumes a sweep, that `train.py` keeps both the best-estimated step and the last step and `seeds.py --pick both` compares them, that the full-split score `train.py` saves in each checkpoint is exactly what `evaluate.py` gives (and that scoring it doesn't change the sample written afterwards), that `seeds.py` scores the last step by default, that a run stopped part-way and continued with `--resume` ends with exactly the same checkpoints, history, score and sample as an uninterrupted one (for the default recipe, warmup + cosine with clipping, and BPE with tied weights), that `--resume` refuses different settings or a different text and starts from step 0 when there is nothing to resume, that `seeds.py` carries on a seed that was cut off instead of skipping it, that `checkpoints/ckpt.pt` still loads, that `prepare_malay.py` keeps only the prose of an article (stopping at every end section, with ASCII punctuation and no empty template brackets), interleaves pages without ever passing the target length, asks the API for the right rows and retries, and writes a text `train.py` can use (without touching the network), that top-p keeps exactly the fewest most likely tokens reaching `top_p` (whatever the token order, row by row, always including the top one), that `generate()` with top-p only ever picks tokens from that step's nucleus, at their renormalised rates, and samples exactly as before with `top_p=1.0`, that the key/value cache gives the same logits as a full forward pass (and the same window rule, step by step, as the browser engine), that rotary embeddings keep every vector's length, turn each pair at its own frequency (checked against complex multiplication) and make scores depend only on the distance between query and key, that a RoPE model has no position table, is causal and still tells word order apart, that its sliding cache gives, step by step, exactly the logits of banded sliding-window attention over the whole text with one ordinary forward pass, that `evaluate.py --kv-cache` scores what cached sampling sees for both kinds of position (and the ordinary score while the text fits in one window), that learned positions still build the same starting weights and keep the half-window rule, that `train.py --pos-emb rope` trains, saves and samples one, that the browser engine runs a RoPE model with the same logits as PyTorch (character and BPE), slides its writing session through 600 tokens with the same probabilities as the PyTorch sliding cache at every step while its attention view always shows the last full window, that `export_web.py` exports one with `pos_emb` set and no position table, and that the main page `docs/index.html` is the committed rotary model, built from today's engine and script, and runs its own float16 weights with the same logits as PyTorch, sliding its writing session past the first window with the same probabilities as the PyTorch cache (while `docs/rope.html` only redirects to it), that `sample.py`, `app.py` and `export_web.py` default to `checkpoints/rope.pt`, whose saved full-split score is exactly what `evaluate.py` gives and beats the learned checkpoint's, that the browser engine's top-p keeps exactly the tokens `top_p_filter` keeps, only ever picks from them, and with top-p off draws exactly as before (and that the app passes its slider through to `generate()`), that the JavaScript engine matches PyTorch for both weight layouts and both tokenizers (including encoding prompts and streaming text back), that `export_web.py` builds a page from a BPE checkpoint that talks about tokens (and rebuilds `docs/index.html` from `checkpoints/rope.pt` and `docs/learned.html` from `checkpoints/ckpt.pt` byte for byte, with the character wording unchanged), that the Malay page fills every placeholder and every string the page's script reads, has no English left where a visitor can read it, escapes the prompt, ends its sample on a full sentence and is built from today's engine and script, and that the JavaScript tokenizers give the same chunks, ids and decoded text as the Python ones, on the whole of Tiny Shakespeare and on awkward Unicode (the JavaScript tests need Node.js and are skipped without it).
 
 ## How it works
 
 ```
-characters -> token embedding + position embedding   (with --pos-emb rope: no position embedding here;
-                                                         queries and keys are rotated by position in attention)
+characters -> token embedding + position embedding   (the main model, trained with --pos-emb rope, has no
+                                                         position embedding here: queries and keys are rotated
+                                                         by position inside attention instead)
            -> 4 x [ LayerNorm -> masked multi-head self-attention -> + residual
                     LayerNorm -> feed-forward (128 -> 512 -> 128)  -> + residual ]
            -> LayerNorm -> linear -> scores for the 65 possible next characters
@@ -354,7 +367,7 @@ characters -> token embedding + position embedding   (with --pos-emb rope: no po
 | Learning rate (AdamW) | 1e-3 | 3e-4 |
 | Schedule | constant (`--lr-schedule cosine` optional) | constant |
 | Embedding and output weights | separate (`--tie-weights` optional) | separate |
-| Positions | learned table (`--pos-emb rope` optional) | learned table |
+| Positions | learned table by default; the committed main model uses `--pos-emb rope` | learned table |
 | Steps | 5,000 | 5,000 |
 
 ## Limitations
@@ -388,13 +401,17 @@ gpt-from-scratch/
 │   ├── tokenizer.js      character and BPE tokenizers in JavaScript
 │   └── template.html     browser demo page
 ├── docs/
-│   ├── index.html        built browser demo (static, weights embedded)
+│   ├── index.html        built browser demo (static, weights embedded), running checkpoints/rope.pt
+│   ├── learned.html      the same demo running the learned-position model (checkpoints/ckpt.pt)
 │   ├── bpe.html          the same demo running the BPE model
-│   ├── rope.html         the same demo running a rotary-position model, whose window slides
+│   ├── rope.html         redirects to index.html, which now runs the rotary model
 │   ├── malay.html        the demo in Bahasa Melayu, running the Malay Wikipedia BPE model
 │   └── DEVLOG.md         what changed and why, build by build
 ├── tests/                pytest tests for the model, tokenizers, checkpoint loading, the app and the JS engine
-├── checkpoints/ckpt.pt   trained small model (training also writes final.pt, the last step, and resume.pt while it runs; both stay out of git)
+├── checkpoints/
+│   ├── rope.pt           trained small model with rotary positions, the default everywhere
+│   └── ckpt.pt           the learned-position model it replaced, the baseline for the comparisons
+│                         (training also writes final.pt, the last step, and resume.pt while it runs; both stay out of git)
 ├── results/              training logs and a full sample
 ├── assets/               screenshots
 ├── train_colab.ipynb     GPU training on Google Colab
@@ -420,11 +437,11 @@ gpt-from-scratch/
   - [x] Build a Malay text from Malay Wikipedia (`prepare_malay.py`) and train character and BPE models on it (2.240 vs 2.124 bits per character; BPE covers 2.15 Malay characters per token)
   - [x] Put the Malay BPE model in the browser demo, with Malay wording on the page (`docs/malay.html`, `export_web.py --page malay`)
 - [x] Key/value cache for `generate()` in PyTorch (`sample.py --kv-cache`)
-- [ ] Rotary position embeddings (RoPE)
+- [x] Rotary position embeddings (RoPE)
   - [x] `train.py --pos-emb rope` in PyTorch, with a key/value cache that slides one token at a time (2.274 vs 2.312 bits per character over 2 seeds, 2.210 vs 2.276 with a full window for every prediction)
   - [x] Rotate queries and keys in `web/engine.js` so a RoPE checkpoint can run in the browser demo, with the writing session sliding instead of restarting (`export_web.py` now takes RoPE checkpoints)
   - [x] Publish a RoPE model as its own demo page (`docs/rope.html`; 2.198 vs 2.272 bits per character scored the way each page writes, through its cache)
-  - [ ] Make it the main page's model (it needs a new committed checkpoint, which `sample.py`, `app.py` and the tests default to)
+  - [x] Make it the main model: committed as `checkpoints/rope.pt`, the default for `sample.py`, `app.py` and `docs/index.html`, with the learned one kept as `checkpoints/ckpt.pt` and `docs/learned.html`
 - [x] Nucleus (top-p) sampling (`sample.py --top-p`; at 0.9 it keeps 6.3 of 65 characters on average, and trades real words for variety about like temperature 0.8)
   - [x] Top-p slider in the browser demo and the Gradio app, off by default, with cut guesses marked in the demo's guesses panel
 - [x] Learning-rate warmup, cosine decay and gradient clipping (`train.py --lr-schedule cosine --grad-clip`; 2.273 vs 2.341 bits per character)
