@@ -1,5 +1,26 @@
 # Devlog
 
+## 2026-12-10: Warmup and cosine decay on the rotary model
+
+**Why.** The main model is now the rotary one, but it was trained with a constant learning rate. Warmup and cosine decay took about 0.04 bits per character off the learned-position model, and the open question from last time was whether that gain still shows up on top of rotary positions or whether the two changes fix the same thing.
+
+**What changed.** `seeds.py` has a new `--kv-cache` option. It scores every run of a sweep one token at a time through the model's key/value cache, the same as `evaluate.py --kv-cache`, which for a rotary model is the sliding window the demo writes with. Until now the sweep script could only score in windows, so getting the cached number for a set of runs meant running `evaluate.py` separately on each one. It can't be combined with `--stride`, for the same reason as in `evaluate.py`.
+
+**The runs.** `python seeds.py --seeds 1337 --out checkpoints/rope/cosine -- --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500`, and the same for seed 1, the two side by side with one thread each, like the constant-rate rotary runs on 2026-12-04. Both took about 21 minutes (the test suite shared the CPU for the first few). Bits per character of the last step on the full validation split:
+
+| Seed | Rotary, constant | Rotary, cosine | `--stride 1`, constant | `--stride 1`, cosine | `--kv-cache`, constant | `--kv-cache`, cosine |
+|---|---|---|---|---|---|---|
+| 1337 | 2.263 | 2.237 | 2.198 | 2.178 | 2.198 | 2.179 |
+| 1 | 2.285 | 2.236 | 2.222 | 2.173 | 2.223 | 2.173 |
+
+The schedule helps on both seeds and all three ways of scoring: 0.038 bits per character on average on the default score and 0.035 through the cache. On the same two seeds it gave the learned model 0.043, so the gain is about the same size with either kind of position. Both changes together take 0.076 bits off the learned constant-rate model; their separate gains add up to 0.081, and the difference is far smaller than the seed noise, so I can't see any overlap between them. One thing I didn't expect: the two cosine runs finished almost level (2.237 and 2.236), where the constant-rate pair was 0.022 apart. Two seeds can't say whether the schedule really makes runs more consistent, though. Through the cache the cosine runs score the same as with a full window (to 0.001), like the constant-rate ones did. Everything is in `results/rope_cosine_eval.txt`.
+
+I didn't swap the main checkpoint. A cosine-trained `checkpoints/rope.pt` would mean rebuilding `docs/index.html`, retaking the screenshot and updating every number the README quotes for the main model, which is its own change.
+
+**Tests.** A new test in `tests/test_seeds.py` trains a tiny rotary model through `seeds.py --kv-cache` and checks the table shows exactly the loss and bits per character `evaluate_text(..., kv_cache=True)` gives for that checkpoint, that this differs from the windowed score (so the test can tell the two apart), and that `--kv-cache` with `--stride` is refused. I checked it fails if `seeds.py` drops the option on the way to `evaluate_text`.
+
+**Next.** Make a warmup + cosine rotary model the main checkpoint and rebuild the demo from it, since it is about 0.02-0.05 bits per character better on what the page does.
+
 ## 2026-12-07: The rotary model becomes the main model
 
 **Why.** Yesterday's comparison settled it: scored the way the demo actually writes, the rotary model is 0.074 bits per character better than the learned-position one, and it is slightly smaller. The only thing stopping the swap was that its checkpoint wasn't in git, while `sample.py`, `app.py`, `export_web.py` and a lot of tests all load `checkpoints/ckpt.pt`. This was the last open RoPE item on the roadmap.

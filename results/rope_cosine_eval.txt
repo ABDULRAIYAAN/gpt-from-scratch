@@ -1,0 +1,91 @@
+Rotary positions with warmup + cosine decay: do the two gains add up?
+2-core CPU, torch 2.15.0+cu132, every run: train.py --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500
+Trained with seeds.py, the two seeds side by side with OMP_NUM_THREADS=1 (the test suite shared the CPU for the first few minutes).
+The constant-rate rotary and learned runs these are compared with are in results/rope_eval.txt,
+and the learned warmup + cosine runs in results/pick_final.txt.
+
+=== seed 1337: python seeds.py --seeds 1337 --out checkpoints/rope/cosine -- --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1493 | val loss 4.1514 | 0.1 min
+step   500 | train loss 1.8052 | val loss 1.9328 | 2.6 min | lr 9.85e-04 | grad norm 1.12
+step  1000 | train loss 1.6172 | val loss 1.7865 | 4.6 min | lr 9.27e-04 | grad norm 1.01
+step  1500 | train loss 1.5182 | val loss 1.7186 | 6.6 min | lr 8.31e-04 | grad norm 0.94
+step  2000 | train loss 1.4681 | val loss 1.6615 | 8.6 min | lr 7.06e-04 | grad norm 0.89
+step  2500 | train loss 1.4425 | val loss 1.6286 | 10.6 min | lr 5.65e-04 | grad norm 0.87
+step  3000 | train loss 1.3928 | val loss 1.5985 | 12.8 min | lr 4.22e-04 | grad norm 0.86
+step  3500 | train loss 1.3676 | val loss 1.5787 | 14.9 min | lr 2.93e-04 | grad norm 0.86
+step  4000 | train loss 1.3522 | val loss 1.5624 | 16.8 min | lr 1.89e-04 | grad norm 0.87
+step  4500 | train loss 1.3401 | val loss 1.5683 | 18.7 min | lr 1.23e-04 | grad norm 0.88
+step  5000 | train loss 1.3403 | val loss 1.5495 | 20.7 min | lr 1.00e-04 | grad norm 0.89
+
+done in 20.7 min | best val loss 1.5495 (step 5000)
+checkpoint saved to checkpoints/rope/cosine/seed1337/ckpt.pt | last step saved to checkpoints/rope/cosine/seed1337/final.pt
+full validation split (111,540 chars): last step 5000 2.237 bits/char (loss 1.5507) | ckpt.pt is the same step
+
+=== seed 1: python seeds.py --seeds 1 --out checkpoints/rope/cosine -- --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1406 | val loss 4.1448 | 0.1 min
+step   500 | train loss 1.7862 | val loss 1.9143 | 2.5 min | lr 9.85e-04 | grad norm 1.08
+step  1000 | train loss 1.6050 | val loss 1.7566 | 4.6 min | lr 9.27e-04 | grad norm 0.95
+step  1500 | train loss 1.5336 | val loss 1.7054 | 6.7 min | lr 8.31e-04 | grad norm 0.89
+step  2000 | train loss 1.4731 | val loss 1.6705 | 8.8 min | lr 7.06e-04 | grad norm 0.85
+step  2500 | train loss 1.4354 | val loss 1.6457 | 10.8 min | lr 5.65e-04 | grad norm 0.83
+step  3000 | train loss 1.4126 | val loss 1.6077 | 12.9 min | lr 4.22e-04 | grad norm 0.82
+step  3500 | train loss 1.3802 | val loss 1.5983 | 14.9 min | lr 2.93e-04 | grad norm 0.83
+step  4000 | train loss 1.3516 | val loss 1.5555 | 16.8 min | lr 1.89e-04 | grad norm 0.83
+step  4500 | train loss 1.3437 | val loss 1.5676 | 18.8 min | lr 1.23e-04 | grad norm 0.85
+step  5000 | train loss 1.3318 | val loss 1.5479 | 20.8 min | lr 1.00e-04 | grad norm 0.86
+
+done in 20.8 min | best val loss 1.5479 (step 5000)
+checkpoint saved to checkpoints/rope/cosine/seed1/ckpt.pt | last step saved to checkpoints/rope/cosine/seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.236 bits/char (loss 1.5501) | ckpt.pt is the same step
+
+=== python seeds.py --ckpts checkpoints/rope/cosine/seed1337/ckpt.pt checkpoints/rope/cosine/seed1/ckpt.pt   (back-to-back 64-character windows, the default)
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/cosine/seed1337/final.pt` | 1337 | 5000 | 1.5507 | 2.237 |
+| `checkpoints/rope/cosine/seed1/final.pt` | 1 | 5000 | 1.5501 | 2.236 |
+
+=== python seeds.py --stride 1 --ckpts <both>   (a full 64-character window for every prediction)
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/cosine/seed1337/final.pt` | 1337 | 5000 | 1.5096 | 2.178 |
+| `checkpoints/rope/cosine/seed1/final.pt` | 1 | 5000 | 1.5060 | 2.173 |
+
+bits/char over 2 runs: mean 2.175 | std 0.004 | range 2.173 - 2.178 (0.005)
+loss/token over 2 runs: mean 1.5078 | std 0.0026 | range 1.5060 - 1.5096 (0.0036)
+
+=== python seeds.py --kv-cache --ckpts <both>   (one token at a time through the sliding cache, the way the demo writes; 5.8 min for both)
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/cosine/seed1337/final.pt` | 1337 | 5000 | 1.5102 | 2.179 |
+| `checkpoints/rope/cosine/seed1/final.pt` | 1 | 5000 | 1.5062 | 2.173 |
+
+bits/char over 2 runs: mean 2.176 | std 0.004 | range 2.173 - 2.179 (0.006)
+loss/token over 2 runs: mean 1.5082 | std 0.0029 | range 1.5062 - 1.5102 (0.0040)
+
+=== Summary: bits per character of the last step (final.pt), full validation split
+
+| Seed | Recipe | Default | --stride 1 | --kv-cache |
+|---|---|---|---|---|
+| 1337 | learned, constant | 2.319 | 2.278 | 2.265 |
+| 1337 | learned, cosine | 2.264 | | |
+| 1337 | rotary, constant | 2.263 | 2.198 | 2.198 |
+| 1337 | rotary, cosine | 2.237 | 2.178 | 2.179 |
+| 1 | learned, constant | 2.305 | 2.273 | 2.253 |
+| 1 | learned, cosine | 2.273 | | |
+| 1 | rotary, constant | 2.285 | 2.222 | 2.223 |
+| 1 | rotary, cosine | 2.236 | 2.173 | 2.173 |
+
+Cosine gain on rotary (constant - cosine), default score: 0.026 (seed 1337), 0.049 (seed 1), mean 0.038
+Cosine gain on rotary, --kv-cache: 0.019, 0.050, mean 0.035
+Cosine gain on learned, default score: 0.055, 0.032, mean 0.043
+Rotary gain with constant rate, default: 0.056, 0.020, mean 0.038
+Rotary gain with cosine, default: 0.027, 0.037, mean 0.032
+Both together against learned constant, default: 0.082, 0.069, mean 0.076 (the two gains alone add to 0.081)

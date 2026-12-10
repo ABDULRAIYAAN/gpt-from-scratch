@@ -178,3 +178,29 @@ def test_the_default_pick_is_the_last_step(tmp_path):
     both = run(["--ckpts", str(out / "seed9" / "ckpt.pt"), "--data", str(data), "--device", "cpu",
                 "--pick", "both"], tmp_path)
     assert both.returncode != 0 and "--pick both can't compare it" in both.stderr
+
+
+def test_seeds_can_score_through_the_key_value_cache(tmp_path):
+    # A rotary run scored with --kv-cache gives exactly evaluate.py's cached number, which differs
+    # from the default windowed score because the validation text is longer than the 8-token window.
+    from data import split_text
+    from evaluate import evaluate_text, load_checkpoint
+
+    data = tiny_text(tmp_path)
+    out = tmp_path / "sweep"
+    result = run(["--seeds", "3", "--out", str(out), "--data", str(data), "--device", "cpu", "--kv-cache",
+                  "--", *TINY_TRAIN, "--pos-emb", "rope"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "through the key/value cache" in result.stdout
+
+    model, tok = load_checkpoint(str(out / "seed3" / "final.pt"), "cpu")
+    _, val_text = split_text(data.read_text(encoding="utf-8"))
+    cached = evaluate_text(model, tok, val_text, kv_cache=True)
+    windowed = evaluate_text(model, tok, val_text)
+    assert f"seed3/final.pt` | 3 | 4 | {cached['loss']:.4f} | {cached['bits_per_char']:.3f} |" in result.stdout
+    # so the check above really tells the two apart
+    assert f"{cached['loss']:.4f}" != f"{windowed['loss']:.4f}"
+
+    refused = run(["--ckpts", str(out / "seed3" / "ckpt.pt"), "--data", str(data), "--kv-cache",
+                   "--stride", "4"], tmp_path)
+    assert refused.returncode != 0 and "can't be combined with --stride" in refused.stderr

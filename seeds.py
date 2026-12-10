@@ -20,6 +20,9 @@ Usage:
     # score the best-estimated step of each run (ckpt.pt) as well as the last step (final.pt)
     python seeds.py --pick both --ckpts checkpoints/seeds/cosine/seed*/ckpt.pt
 
+    # score each run the way cached sampling and the browser demo read text (evaluate.py --kv-cache)
+    python seeds.py --kv-cache --ckpts checkpoints/rope/cosine/seed*/ckpt.pt
+
 train.py keeps two checkpoints per run: ckpt.pt, the step whose validation loss looked best on a
 small random sample, and final.pt, the weights after the last step. --pick chooses which one is
 scored; "both" scores the two and prints how much the choice moved each run. The default is
@@ -96,12 +99,18 @@ def train_seed(seed: int, out_dir: str, train_args: list[str], data: str, retrai
     return ckpt
 
 
-def score(paths: list[str], val_text: str, device: str, stride: int | None = None) -> list[dict]:
-    """Bits per character of each checkpoint on val_text, plus the run details it saved."""
+def score(paths: list[str], val_text: str, device: str, stride: int | None = None,
+          kv_cache: bool = False) -> list[dict]:
+    """Bits per character of each checkpoint on val_text, plus the run details it saved.
+
+    kv_cache=True scores each one token at a time through its key/value cache (see
+    evaluate.cached_nll), so a rotary model is scored with the sliding window the demo writes
+    with. It is not batched, so it takes a few minutes per checkpoint on a CPU.
+    """
     runs = []
     for path in paths:
         model, tok = load_checkpoint(path, device)
-        r = evaluate_text(model, tok, val_text, stride)
+        r = evaluate_text(model, tok, val_text, stride, kv_cache=kv_cache)
         saved = torch.load(path, map_location="cpu", weights_only=False)
         runs.append({
             "path": path,
@@ -190,7 +199,12 @@ def main():
     p.add_argument("--device", default="auto", help="device for scoring (train.py has its own --device)")
     p.add_argument("--pick", choices=["final", "best", "both"], default="final",
                    help="score final.pt (last step, the default), ckpt.pt (best estimated val loss) or both")
+    p.add_argument("--kv-cache", action="store_true",
+                   help="score one token at a time through the key/value cache, the way sample.py --kv-cache "
+                        "and the browser demo read text (evaluate.py --kv-cache); slow, a few minutes a run")
     args = p.parse_args(own_args)
+    if args.kv_cache and args.stride is not None:
+        p.error("--kv-cache decides each prediction's context itself, so it can't be combined with --stride")
 
     if not args.seeds and not args.ckpts:
         p.error("give --seeds to train, --ckpts to summarise, or both")
@@ -208,13 +222,15 @@ def main():
         finals = [final_path(path) for path in paths]  # comparing needs both files for every run
     _, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     device = pick_device(args.device)
-    print(f"\nscoring {len(paths)} run(s) on the validation split ({len(val_text):,} characters)\n")
+    how = " through the key/value cache" if args.kv_cache else ""
+    print(f"\nscoring {len(paths)} run(s) on the validation split ({len(val_text):,} characters){how}\n")
     if args.pick == "best":
-        print(report(score(paths, val_text, device, args.stride)))
+        print(report(score(paths, val_text, device, args.stride, args.kv_cache)))
     elif args.pick == "final":
-        print(report(score(finals, val_text, device, args.stride)))
+        print(report(score(finals, val_text, device, args.stride, args.kv_cache)))
     else:
-        best, final = score(paths, val_text, device, args.stride), score(finals, val_text, device, args.stride)
+        best = score(paths, val_text, device, args.stride, args.kv_cache)
+        final = score(finals, val_text, device, args.stride, args.kv_cache)
         print("Best estimated step (ckpt.pt):\n")
         print(report(best))
         print("\nLast step (final.pt):\n")
