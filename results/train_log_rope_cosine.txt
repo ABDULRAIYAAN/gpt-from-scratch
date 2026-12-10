@@ -1,0 +1,100 @@
+The main model: rotary positions trained with warmup + cosine decay (checkpoints/rope.pt since 2026-12-10)
+2-core CPU, torch 2.15.0+cu132, both cores, seed 1337:
+python train.py --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500 --out checkpoints/rope/main_cosine
+
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1493 | val loss 4.1514 | 0.0 min
+step   500 | train loss 1.8036 | val loss 1.9277 | 1.2 min | lr 9.85e-04 | grad norm 1.12
+step  1000 | train loss 1.6171 | val loss 1.7898 | 2.3 min | lr 9.27e-04 | grad norm 1.00
+step  1500 | train loss 1.5207 | val loss 1.7151 | 3.4 min | lr 8.31e-04 | grad norm 0.93
+step  2000 | train loss 1.4706 | val loss 1.6748 | 4.5 min | lr 7.06e-04 | grad norm 0.89
+step  2500 | train loss 1.4453 | val loss 1.6297 | 5.6 min | lr 5.65e-04 | grad norm 0.87
+step  3000 | train loss 1.3924 | val loss 1.6092 | 6.8 min | lr 4.22e-04 | grad norm 0.86
+step  3500 | train loss 1.3673 | val loss 1.5852 | 8.0 min | lr 2.93e-04 | grad norm 0.86
+step  4000 | train loss 1.3525 | val loss 1.5664 | 9.1 min | lr 1.89e-04 | grad norm 0.87
+step  4500 | train loss 1.3403 | val loss 1.5660 | 10.3 min | lr 1.23e-04 | grad norm 0.88
+step  5000 | train loss 1.3418 | val loss 1.5482 | 11.5 min | lr 1.00e-04 | grad norm 0.89
+
+done in 11.5 min | best val loss 1.5482 (step 5000)
+checkpoint saved to checkpoints/rope/main_cosine/ckpt.pt | last step saved to checkpoints/rope/main_cosine/final.pt
+full validation split (111,540 chars): last step 5000 2.237 bits/char (loss 1.5509) | ckpt.pt is the same step
+
+--- sample ---
+
+Not only desperal.
+
+VIRGILIA:
+No, I say you were not even be intending:
+I will mine pan whom full me, where shall in them.
+
+LUCIO:
+Master, I--
+
+AUFIDIUS:
+I think you, we would should she he dead stand endity!
+As thou say us him.
+
+ELBOW:
+Ah, sir!
+
+GLOUCESTER:
+But you be that plucket All me with victory.
+
+JULIET:
+I penting now these is but first.
+
+First GREY:
+Worthy and God worthy, to give your excepterate,
+And raise put his wrinker maid; and my face,
+Being my depose it, unfound the honourables, cell
+To hold it, I would not give myself;
+And it may thie rotest did and a very crown;
+And must toge
+
+=== python evaluate.py checkpoints/ckpt.pt checkpoints/rope.pt checkpoints/rope/main_cosine/ckpt.pt
+(checkpoints/rope.pt here is the constant-rate rotary model it replaced)
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.6126 | 2.327 | **2.327** |
+| `checkpoints/rope.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5687 | 2.263 | **2.263** |
+| `checkpoints/rope/main_cosine/ckpt.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5509 | 2.237 | **2.237** |
+
+=== python evaluate.py --kv-cache checkpoints/ckpt.pt checkpoints/rope.pt checkpoints/rope/main_cosine/ckpt.pt
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5749 | 2.272 | **2.272** |
+| `checkpoints/rope.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5237 | 2.198 | **2.198** |
+| `checkpoints/rope/main_cosine/ckpt.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5098 | 2.178 | **2.178** |
+
+=== python sample.py --prompt "ROMEO:" --temperature 0.8 --tokens 600 --kv-cache --seed 1337
+loaded checkpoint from step 5000 (val loss 1.5482)
+
+ROMEO:
+O, he good banish looked of a brother.
+
+BRUTUS:
+They do and smooth he had make the king,
+the bosom queen, then grace remainted by patience
+But in all him so man and being freeling and be
+In tread at him. Marry is not see my profession;
+For his face childing and which be boved,
+To time and hear the grave of you have hided
+The fair of the please. Good street rehold,
+Worshiply the letter is him child me else:
+Most better traitor! he is this wound but say.
+
+Nurse:
+Had, is the shall soul in the comfort of the while.
+
+CAPULET:
+Would thou art thou say thy fault slay look.
+
+VIRGILIA:
+'Twixt your vice

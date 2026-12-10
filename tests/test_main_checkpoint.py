@@ -33,7 +33,9 @@ def test_main_checkpoint_is_the_rotary_model():
     assert len(ckpt["chars"]) == 65
     # trained for the same 5,000 steps as the learned model, and the step kept is the last one
     assert ckpt["step"] == ckpt["max_iters"] == 5000
-    assert ckpt["seed"] == 1337 and ckpt["lr_schedule"] == "constant"
+    # with warmup + cosine decay (100 warmup steps, down to a tenth of the 1e-3 peak), no clipping
+    assert ckpt["seed"] == 1337 and ckpt["lr_schedule"] == "cosine"
+    assert ckpt["warmup_iters"] == 100 and ckpt["learning_rate"] == 1e-3 and ckpt["grad_clip"] == 0.0
     assert "optimizer" not in ckpt  # a plain checkpoint, not a resume file
 
 
@@ -62,11 +64,11 @@ def test_saved_full_split_score_is_exact():
 @needs_data
 def test_it_beats_the_learned_model():
     """The reason for the swap: on the full validation split the rotary model needs clearly
-    fewer bits per character than the learned-position one (2.263 against 2.327)."""
+    fewer bits per character than the learned-position one (2.237 against 2.327)."""
     with open(DEFAULT_PATH, encoding="utf-8") as f:
         _, val_text = split_text(f.read())
     bits = {}
     for path in (MAIN, LEARNED):
         model, tok = load_checkpoint(path, "cpu")
         bits[path] = evaluate_text(model, tok, val_text)["bits_per_char"]
-    assert bits[LEARNED] - bits[MAIN] > 0.04
+    assert bits[LEARNED] - bits[MAIN] > 0.07

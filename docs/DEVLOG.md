@@ -1,5 +1,28 @@
 # Devlog
 
+## 2026-12-10: The warmup + cosine rotary model becomes the main model
+
+**Why.** This morning's two-seed sweep showed warmup and cosine decay help the rotary model by about 0.035 bits per character through the cache, which is exactly how the demo writes. The main checkpoint and the demo were still the constant-rate model, so the better recipe wasn't reaching anything people actually use.
+
+**What changed.** I retrained seed 1337 with the cosine recipe on both cores: `python train.py --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500`. It took 11.5 minutes and picked step 5,000 (val loss 1.5482). On the full validation split it scored 2.237 bits per character with loss 1.5509, against 1.5507 for the one-thread run in the sweep, so running on two threads only moves the fourth decimal. That checkpoint is now `checkpoints/rope.pt`, so `sample.py`, `app.py` and `docs/index.html` use it without any code changes. I rebuilt `docs/index.html` with `python export_web.py`. Only the weights, the saved loss, the training row ("11 min" instead of "13 min") and the sample shown on load changed. The sample was meant to change, since the weights are new.
+
+**The numbers.** All on the full validation split, in bits per character (`results/train_log_rope_cosine.txt`):
+
+| | Learned (`ckpt.pt`) | Rotary, constant (old main) | Rotary, cosine (new main) |
+|---|---|---|---|
+| Back-to-back windows (default) | 2.327 | 2.263 | 2.237 |
+| Through the cache (`--kv-cache`) | 2.272 | 2.198 | 2.178 |
+
+Scored the way the page writes, the new main model is 0.020 bits per character better than the one it replaces and 0.094 better than the learned model. I didn't keep the constant-rate checkpoint in git. Its numbers and training log are still in `results/rope_demo_eval.txt` and `results/train_log_rope.txt`, and the learned model stays as the baseline at `checkpoints/ckpt.pt`.
+
+**The rest.** The README's results table, quick start command, sample (`--tokens 600 --kv-cache --seed 1337`, cut at the last whole speech), hyperparameter table, project structure and roadmap now describe the cosine model. I retook the screenshot from the rebuilt page in headless Chromium (1440 x 900 at 1.5x, seeded `Math.random`, 600 characters written at normal speed) and it had no page errors.
+
+**Tests.** `tests/test_main_checkpoint.py` now checks the main checkpoint was trained with the cosine schedule (100 warmup steps, 1e-3 peak, no clipping) and beats the learned model by more than 0.07 bits per character on the full split (up from 0.04). The existing tests already cover the rest against the new file: the byte-for-byte rebuild of `docs/index.html`, the page's float16 weights matching PyTorch's logits and sliding-cache probabilities, and the saved full-split score matching `evaluate.py`.
+
+One test broke, and it was the test that was wrong. `test_sample_script_takes_the_cache_flag` expected `sample.py --kv-cache` to write different text from the plain run after the first 64 characters. That only holds for the learned model, whose cache restarts from the newest half window. The rotary model's cache slides and keeps the same 64 characters as the plain run, so the two texts can match, and with the new weights and seed 3 they do for all 200 characters. It only passed since 2026-12-07 because the old weights happened to diverge. I pinned it to `checkpoints/ckpt.pt`, the model it describes, and added a separate check that the default rotary model runs with `--kv-cache` and agrees on the first window. All 295 tests pass.
+
+**Next.** On the CPU side, the main model now uses everything that has helped so far. Weight tying didn't help the learned model, but it hasn't been tried with rotary positions and the schedule together. That's a cheap check before the GPU run.
+
 ## 2026-12-10: Warmup and cosine decay on the rotary model
 
 **Why.** The main model is now the rotary one, but it was trained with a constant learning rate. Warmup and cosine decay took about 0.04 bits per character off the learned-position model, and the open question from last time was whether that gain still shows up on top of rotary positions or whether the two changes fix the same thing.

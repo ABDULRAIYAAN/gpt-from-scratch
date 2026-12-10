@@ -162,12 +162,19 @@ def test_committed_checkpoint_samples_the_same_with_the_cache():
 
 @pytest.mark.skipif(not os.path.exists(CKPT), reason="trained checkpoint not present")
 def test_sample_script_takes_the_cache_flag():
-    """sample.py --kv-cache runs, and writes the same first window of text as without it."""
+    """sample.py --kv-cache runs, and writes the same first window of text as without it.
+
+    Pinned to the learned-position checkpoint: its cache restarts from the newest half window
+    when it fills, so after the first window the context (and the text) differ. The rotary
+    main model slides instead, keeping the same 64 characters as the plain run, so its two
+    texts can match (and with this seed they do); that case is checked step by step in
+    test_rope.py rather than here."""
     import subprocess
     import sys
 
     def run(*extra):
-        out = subprocess.run([sys.executable, os.path.join(ROOT, "sample.py"), "--tokens", "200", "--seed", "3", *extra],
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "sample.py"), "--ckpt", "checkpoints/ckpt.pt",
+                              "--tokens", "200", "--seed", "3", *extra],
                              check=True, capture_output=True, text=True, cwd=ROOT).stdout
         return out.split("\n", 2)[2]  # drop the "loaded checkpoint" line and the blank after it
 
@@ -175,3 +182,19 @@ def test_sample_script_takes_the_cache_flag():
     assert len(cached) == len(plain) == 202  # the newline prompt, 200 characters, then print's newline
     assert cached[:64] == plain[:64]  # the 1-token prompt and its first 63 samples fill one window
     assert cached != plain  # after that the context differs, so the text does too
+
+
+def test_sample_script_cache_on_the_rotary_main_model():
+    """With the default (rotary) checkpoint, --kv-cache also runs and writes the same length,
+    and its first window of text matches the plain run's."""
+    import subprocess
+    import sys
+
+    def run(*extra):
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "sample.py"), "--tokens", "200", "--seed", "3", *extra],
+                             check=True, capture_output=True, text=True, cwd=ROOT).stdout
+        return out.split("\n", 2)[2]
+
+    plain, cached = run(), run("--kv-cache")
+    assert len(cached) == len(plain) == 202
+    assert cached[:64] == plain[:64]
