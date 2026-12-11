@@ -63,6 +63,18 @@ The schedule takes 2.9% off the bits per character for the same number of steps 
 
 At this size tying doesn't help: it removes 1% of the character model's parameters and 7% of the BPE model's, and both end up 0.3-0.4% worse in bits per character, with train loss higher too, so the shared matrix costs a little capacity rather than reducing overfitting. These are single runs, and a gap of 0.01 bits is about one seed-to-seed standard deviation (see below), so tying is no better and possibly no worse. The training logs are [`results/train_log_tied.txt`](results/train_log_tied.txt) and [`results/train_log_bpe_tied.txt`](results/train_log_bpe_tied.txt). The defaults stay untied.
 
+Those runs used learned positions, so once the main model became the rotary one trained with warmup + cosine decay (see [below](#rotary-position-embeddings)), I checked tying again on that recipe, over the same two seeds as the untied runs and scored the same three ways (`seeds.py --kv-cache`, the two seeds side by side with one thread each, 19.5 minutes):
+
+| Seed | Weights | Parameters | Default | `--stride 1` | `--kv-cache` |
+|---|---|---|---|---|---|
+| 1337 | separate | 808,513 | 2.237 | 2.178 | 2.179 |
+| 1337 | tied | 800,193 | 2.233 | 2.174 | 2.175 |
+| 1 | separate | 808,513 | 2.236 | 2.173 | 2.173 |
+| 1 | tied | 800,193 | 2.251 | 2.191 | 2.191 |
+| Mean | tied - separate | -8,320 | +0.006 | +0.007 | +0.007 |
+
+Same answer: tying was 0.004 bits per character better on seed 1337 and 0.015-0.018 worse on seed 1, so on average it is a little worse, by less than one seed-to-seed standard deviation. The browser engine runs tied rotary checkpoints too, but there's no reason to swap the main model. Everything is in [`results/rope_tied_eval.txt`](results/rope_tied_eval.txt).
+
 ### Seed-to-seed spread
 
 Every result above is one training run, and the seed alone (starting weights, batch order, dropout masks) changes the outcome. `seeds.py` trains one recipe once per seed and scores each checkpoint with `evaluate.py`. I trained the character model with both schedules on seeds 1, 2 and 3, 5,000 steps each on a 2-core CPU, and added the earlier seed-1337 runs from the schedule table:
@@ -464,6 +476,7 @@ gpt-from-scratch/
   - [x] Top-p slider in the browser demo and the Gradio app, off by default, with cut guesses marked in the demo's guesses panel
 - [x] Learning-rate warmup, cosine decay and gradient clipping (`train.py --lr-schedule cosine --grad-clip`; 2.273 vs 2.341 bits per character)
 - [x] Weight tying between the embedding and output layer (`train.py --tie-weights`; no gain at this size: 2.283 vs 2.273 bits per character)
+  - [x] Check it again on the main recipe, rotary + warmup and cosine, over 2 seeds (still no gain: 2.183 vs 2.176 bits per character through the cache, with one seed better and one worse)
 - [x] Seed-to-seed spread of the `small` config (`seeds.py`; std of 0.009-0.010 bits per character over 3 seeds, schedule gain 2.0% averaged over 4)
 - [x] Keep the last step as well as the best-estimated one (`final.pt`, `seeds.py --pick both`; the last step was 0.011 bits per character better in all 4 runs where they differed)
 - [x] Score both checkpoints on the whole validation split at the end of training (`val_full` in each checkpoint; about 3 s per checkpoint on one CPU core), and make the last step `seeds.py`'s default

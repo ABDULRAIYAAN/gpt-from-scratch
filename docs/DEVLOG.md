@@ -1,5 +1,24 @@
 # Devlog
 
+## 2026-12-11: Weight tying on the rotary + cosine recipe
+
+**Why.** Weight tying was the one idea I'd tried that didn't help, but I only tried it on the learned-position model. The main model has since changed twice (rotary positions, then warmup + cosine decay), so it was worth checking whether tying behaves differently on the recipe that's actually in use, before spending GPU time on anything bigger.
+
+**The runs.** `python seeds.py --seeds 1337 --kv-cache --out checkpoints/rope/tied_cosine -- --config small --pos-emb rope --lr-schedule cosine --tie-weights --max-iters 5000 --eval-interval 500`, and the same for seed 1, side by side with one thread each, the same setup as the untied runs on 2026-12-10. Both took 19.5 minutes. Then `seeds.py --stride 1` on both checkpoints (3.6 minutes). Bits per character of the last step on the full validation split:
+
+| Seed | Weights | Default | `--stride 1` | `--kv-cache` |
+|---|---|---|---|---|
+| 1337 | separate | 2.237 | 2.178 | 2.179 |
+| 1337 | tied | 2.233 | 2.174 | 2.175 |
+| 1 | separate | 2.236 | 2.173 | 2.173 |
+| 1 | tied | 2.251 | 2.191 | 2.191 |
+
+Tying was 0.004 better on seed 1337 and 0.015-0.018 worse on seed 1, so the mean is 0.006-0.007 worse depending on how it's scored. That's under one seed-to-seed standard deviation (about 0.01), so the honest reading is "no gain", the same as on the learned model, where it was 0.010 worse on one seed. The train loss estimates at step 5,000 were almost identical (1.3403 vs 1.3429 on seed 1337, 1.3318 vs 1.3321 on seed 1), so sharing the matrix neither reduced overfitting nor cost obvious capacity here. It saves 8,320 parameters (1%), which doesn't matter at this size. The main checkpoint stays untied. Everything, including both training logs, is in `results/rope_tied_eval.txt`.
+
+**Tests.** Nothing covered tying and rotary positions together, so I added two tests to `tests/test_weight_tying.py`: the parameter count of a tied rotary `small` model is exactly 808,513 - 65 x 128 = 800,193 with no position table, and the browser engine runs a tied rotary model with the same whole-window logits and the same sliding-session probabilities as PyTorch over 30 tokens. I checked the engine test fails if the engine scores with a slightly scaled copy of the embedding instead of the embedding itself. All 297 tests pass.
+
+**Next.** Every CPU-sized idea on the list has now been tried on the main recipe. The remaining roadmap item is the `full` config on a Colab T4, which needs a GPU.
+
 ## 2026-12-10: The warmup + cosine rotary model becomes the main model
 
 **Why.** This morning's two-seed sweep showed warmup and cosine decay help the rotary model by about 0.035 bits per character through the cache, which is exactly how the demo writes. The main checkpoint and the demo were still the constant-rate model, so the better recipe wasn't reaching anything people actually use.

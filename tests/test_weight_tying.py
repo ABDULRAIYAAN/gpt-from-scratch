@@ -141,6 +141,35 @@ def test_engine_runs_a_tied_bpe_model(tmp_path):
     torch.testing.assert_close(res["logits"], torch_logits(model, seqs), rtol=0, atol=1e-4)
 
 
+def test_tied_rope_model_counts_both_savings():
+    """Rotary positions drop the 64 x 128 position table and tying drops the 65 x 128 output
+    matrix; the two savings are independent, so together they remove both."""
+    rope = GPT(GPTConfig(**SMALL, pos_emb="rope")).num_params()
+    both = GPT(GPTConfig(**SMALL, pos_emb="rope", tie_weights=True))
+    assert rope == 808_513  # the main model, checkpoints/rope.pt
+    assert both.num_params() == rope - 65 * 128 == 800_193
+    assert both.lm_head.weight is both.token_embedding_table.weight
+    assert not hasattr(both, "position_embedding_table")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_engine_runs_a_tied_rope_model(tmp_path):
+    """The browser engine scores with the embedding matrix and rotates queries and keys at once:
+    whole-window logits and the sliding session's probabilities both match PyTorch."""
+    from test_web_rope import session_reference
+
+    tok = CharTokenizer([str(i) for i in range(10)] + [" "])
+    config = GPTConfig(**TINY, pos_emb="rope", tie_weights=True)
+    model = fp16_model(config, seed=6)
+    blob = weights_blob(model, tok.state(), step=0, val_loss=0.0)
+    assert "lm_head.weight" not in blob["tensors"] and blob["config"]["pos_emb"] == "rope"
+    seqs = [[1], [3, 1, 4, 1, 5, 9, 2, 6], list(range(11)) + [10]]
+    stream = [(7 * i + 3) % 11 for i in range(30)]  # 30 tokens: the window slides 18 times
+    res = run_engine(blob, seqs, tmp_path, streams=[stream])
+    torch.testing.assert_close(res["logits"], torch_logits(model, seqs), rtol=0, atol=1e-4)
+    torch.testing.assert_close(res["sessionProbs"][0], session_reference(model, stream), rtol=0, atol=1e-5)
+
+
 def test_train_tie_weights_flag(tmp_path):
     data = tmp_path / "tiny.txt"
     data.write_text("To be, or not to be, that is the question.\n" * 40, encoding="utf-8")

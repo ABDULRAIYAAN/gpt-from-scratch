@@ -1,0 +1,140 @@
+Weight tying on the main recipe: rotary positions + warmup and cosine decay
+2-core CPU, torch 2.15.0+cu132, every run: train.py --config small --pos-emb rope --lr-schedule cosine --tie-weights --max-iters 5000 --eval-interval 500
+Trained with seeds.py --kv-cache, the two seeds side by side with OMP_NUM_THREADS=1, nothing else running.
+The untied runs these are compared with (same seeds, same command without --tie-weights) are in results/rope_cosine_eval.txt.
+
+=== seed 1337: python seeds.py --seeds 1337 --kv-cache --out checkpoints/rope/tied_cosine -- --config small --pos-emb rope --lr-schedule cosine --tie-weights --max-iters 5000 --eval-interval 500
+seed 1337: train.py --config small --pos-emb rope --lr-schedule cosine --tie-weights --max-iters 5000 --eval-interval 500 --seed 1337 --out checkpoints/rope/tied_cosine/seed1337 --data data/input.txt --resume
+no checkpoints/rope/tied_cosine/seed1337/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.80M parameters | config: small | embedding and output weights tied | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1572 | val loss 4.1557 | 0.1 min
+step   500 | train loss 1.7819 | val loss 1.9029 | 2.1 min | lr 9.85e-04 | grad norm 1.08
+step  1000 | train loss 1.6120 | val loss 1.7943 | 4.1 min | lr 9.27e-04 | grad norm 0.93
+step  1500 | train loss 1.5086 | val loss 1.7035 | 6.0 min | lr 8.31e-04 | grad norm 0.87
+step  2000 | train loss 1.4670 | val loss 1.6624 | 7.9 min | lr 7.06e-04 | grad norm 0.84
+step  2500 | train loss 1.4424 | val loss 1.6305 | 9.8 min | lr 5.65e-04 | grad norm 0.82
+step  3000 | train loss 1.3921 | val loss 1.5969 | 11.8 min | lr 4.22e-04 | grad norm 0.82
+step  3500 | train loss 1.3690 | val loss 1.5878 | 13.7 min | lr 2.93e-04 | grad norm 0.81
+step  4000 | train loss 1.3545 | val loss 1.5633 | 15.7 min | lr 1.89e-04 | grad norm 0.82
+step  4500 | train loss 1.3426 | val loss 1.5673 | 17.7 min | lr 1.23e-04 | grad norm 0.83
+step  5000 | train loss 1.3429 | val loss 1.5441 | 19.5 min | lr 1.00e-04 | grad norm 0.84
+
+done in 19.5 min | best val loss 1.5441 (step 5000)
+checkpoint saved to checkpoints/rope/tied_cosine/seed1337/ckpt.pt | last step saved to checkpoints/rope/tied_cosine/seed1337/final.pt
+full validation split (111,540 chars): last step 5000 2.233 bits/char (loss 1.5481) | ckpt.pt is the same step
+
+--- sample ---
+
+Not only desire for more so so often fance:
+There is even even their knavious work. Can you sought,
+Who have not unlovected it up is wolvet.--
+
+ABHORSON:
+I think you, we word from the night death!
+
+BRUTUS:
+Sir, HARD II:
+Ius heard my husband, thou in good boy,
+We was been law love, she thinks at her noe;
+For a good horse; now thou shalt shall had speak'd
+With one is a banishonest, if give here excurrent
+To go traitor Ancil my lady, make you love,
+Come of him to pride my done at a patricians?
+Proceed, Capolent no nothing in girl, when
+How faith to thee rote, is what a colour,
+To your brother! i
+
+scoring 1 run(s) on the validation split (111,540 characters) through the key/value cache
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/tied_cosine/seed1337/final.pt` | 1337 | 5000 | 1.5074 | 2.175 |
+
+bits/char over 1 run: mean 2.175 | std n/a (one run) | range 2.175 - 2.175 (0.000)
+loss/token over 1 run: mean 1.5074 | std n/a (one run) | range 1.5074 - 1.5074 (0.0000)
+
+=== seed 1: python seeds.py --seeds 1 --kv-cache --out checkpoints/rope/tied_cosine -- --config small --pos-emb rope --lr-schedule cosine --tie-weights --max-iters 5000 --eval-interval 500
+seed 1: train.py --config small --pos-emb rope --lr-schedule cosine --tie-weights --max-iters 5000 --eval-interval 500 --seed 1 --out checkpoints/rope/tied_cosine/seed1 --data data/input.txt --resume
+no checkpoints/rope/tied_cosine/seed1/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.80M parameters | config: small | embedding and output weights tied | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1517 | val loss 4.1528 | 0.1 min
+step   500 | train loss 1.7567 | val loss 1.9033 | 2.1 min | lr 9.85e-04 | grad norm 1.10
+step  1000 | train loss 1.5950 | val loss 1.7599 | 4.1 min | lr 9.27e-04 | grad norm 0.96
+step  1500 | train loss 1.5243 | val loss 1.6970 | 6.0 min | lr 8.31e-04 | grad norm 0.89
+step  2000 | train loss 1.4655 | val loss 1.6660 | 7.9 min | lr 7.06e-04 | grad norm 0.86
+step  2500 | train loss 1.4304 | val loss 1.6471 | 9.9 min | lr 5.65e-04 | grad norm 0.83
+step  3000 | train loss 1.4063 | val loss 1.6112 | 11.8 min | lr 4.22e-04 | grad norm 0.83
+step  3500 | train loss 1.3769 | val loss 1.6071 | 13.7 min | lr 2.93e-04 | grad norm 0.83
+step  4000 | train loss 1.3488 | val loss 1.5599 | 15.8 min | lr 1.89e-04 | grad norm 0.83
+step  4500 | train loss 1.3427 | val loss 1.5743 | 17.7 min | lr 1.23e-04 | grad norm 0.84
+step  5000 | train loss 1.3321 | val loss 1.5590 | 19.5 min | lr 1.00e-04 | grad norm 0.86
+
+done in 19.5 min | best val loss 1.5590 (step 5000)
+checkpoint saved to checkpoints/rope/tied_cosine/seed1/ckpt.pt | last step saved to checkpoints/rope/tied_cosine/seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.251 bits/char (loss 1.5601) | ckpt.pt is the same step
+
+--- sample ---
+
+And marshallack of my children love, if
+I teach thee so forgot we shall know my which
+Is he doubt our crimper Exeter's breath o's recks,
+I would as that science
+it hence of your unknown thee.
+Point or bright, ever
+Shows more stands; sweet, in all the voice,
+And such be wantle gallants despuation be.
+
+CORIOLANUS:
+What you have the life of
+His tears you.
+
+GLOUCESTER:
+You will were your lordship by came the rapt:
+Since is my stamper and fortune!
+
+KING EDWARD IV:
+By zeach Margaret perform.
+Why, my fault mother's secure. I'll have banish him.
+Come Budge, play, some ladies
+Thou liest appeared; and 
+
+scoring 1 run(s) on the validation split (111,540 characters) through the key/value cache
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/tied_cosine/seed1/final.pt` | 1 | 5000 | 1.5189 | 2.191 |
+
+bits/char over 1 run: mean 2.191 | std n/a (one run) | range 2.191 - 2.191 (0.000)
+loss/token over 1 run: mean 1.5189 | std n/a (one run) | range 1.5189 - 1.5189 (0.0000)
+
+=== python seeds.py --stride 1 --ckpts checkpoints/rope/tied_cosine/seed1337/ckpt.pt checkpoints/rope/tied_cosine/seed1/ckpt.pt   (a full 64-character window for every prediction; 3.6 min for both on 2 threads)
+scoring 2 run(s) on the validation split (111,540 characters)
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/tied_cosine/seed1337/final.pt` | 1337 | 5000 | 1.5068 | 2.174 |
+| `checkpoints/rope/tied_cosine/seed1/final.pt` | 1 | 5000 | 1.5187 | 2.191 |
+
+bits/char over 2 runs: mean 2.182 | std 0.012 | range 2.174 - 2.191 (0.017)
+loss/token over 2 runs: mean 1.5128 | std 0.0084 | range 1.5068 - 1.5187 (0.0119)
+
+=== Summary: bits per character of the last step (final.pt), full validation split
+
+| Seed | Weights | Parameters | Default | --stride 1 | --kv-cache |
+|---|---|---|---|---|---|
+| 1337 | separate | 808,513 | 2.237 | 2.178 | 2.179 |
+| 1337 | tied | 800,193 | 2.233 | 2.174 | 2.175 |
+| 1 | separate | 808,513 | 2.236 | 2.173 | 2.173 |
+| 1 | tied | 800,193 | 2.251 | 2.191 | 2.191 |
+
+Tied - separate, default score: -0.004 (seed 1337), +0.015 (seed 1), mean +0.006
+Tied - separate, --stride 1: -0.004, +0.018, mean +0.007
+Tied - separate, --kv-cache: -0.004, +0.018, mean +0.007
+Gap between the two seeds, default score: 0.001 separate, 0.018 tied
+Train loss estimate at step 5000 (50 random batches, with dropout off): 1.3403 / 1.3429 (seed 1337, separate / tied), 1.3318 / 1.3321 (seed 1)
