@@ -42,6 +42,7 @@ def same_weights(a, b):
     [],                                                                        # the default recipe
     ["--lr-schedule", "cosine", "--warmup-iters", "2", "--grad-clip", "0.5"],  # the schedule's step count matters
     ["--tokenizer", "bpe", "--bpe-vocab-size", "270", "--tie-weights"],        # merges and the shared matrix
+    ["--pos-emb", "rope", "--weight-decay", "0.1"],                            # two AdamW parameter groups
 ])
 def test_a_resumed_run_ends_exactly_like_an_uninterrupted_one(tmp_path, extra):
     data = tiny_text(tmp_path)
@@ -99,7 +100,7 @@ def test_resume_refuses_a_run_with_different_settings(tmp_path):
     out = tmp_path / "run"
     assert train([*TINY, "--data", str(data), "--out", str(out), "--stop-at", "3"], tmp_path).returncode == 0
     for change, setting in ((["--learning-rate", "0.01"], "learning_rate"), (["--seed", "2"], "seed"),
-                            (["--max-iters", "24"], "max_iters")):
+                            (["--max-iters", "24"], "max_iters"), (["--weight-decay", "0.1"], "weight_decay")):
         result = train([*TINY, "--data", str(data), "--out", str(out), "--resume", *change], tmp_path)
         assert result.returncode != 0
         assert f"  {setting}:" in result.stderr and "different settings" in result.stderr

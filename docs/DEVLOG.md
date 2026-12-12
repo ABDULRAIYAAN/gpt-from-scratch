@@ -1,5 +1,28 @@
 # Devlog
 
+## 2026-12-12: Weight decay on the weight matrices only
+
+**Why.** The optimizer line in `train.py` had never been looked at: `torch.optim.AdamW(model.parameters(), lr=...)`, which means PyTorch's default weight decay of 0.01 on every parameter, including the LayerNorm gains and all the biases. GPT-2 and nanoGPT use a much stronger decay (0.1) but only on the weight matrices. The small model also still has a clear gap between train and validation loss (about 0.21 nats at the end), so regularising the matrices harder seemed worth one more cheap CPU check before the GPU run.
+
+**What changed.** New `--weight-decay N` option. `decay_groups(model)` splits the parameters by shape: everything with 2 or more dimensions (Linear weights and embedding tables, 803,072 parameters in the small rotary model) goes in the decayed group, and the 1-D ones (biases, LayerNorm gains and shifts, 5,441 parameters) go in a group with decay 0. Decaying a LayerNorm gain pulls it towards 0, which fights the normalisation instead of regularising anything. `make_optimizer` builds AdamW from those two groups, or, without the option, exactly the old single-group optimizer, so every committed checkpoint and earlier result is still reproducible. The value is saved in each checkpoint as `weight_decay`, printed at the start of the run, and is part of the settings `--resume` compares. A tied embedding/output matrix is listed once by `named_parameters()`, so it isn't decayed twice.
+
+**The runs.** `python seeds.py --seeds 1337 --kv-cache --out checkpoints/rope/wd_cosine -- --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.1 --max-iters 5000 --eval-interval 500`, and the same for seed 1, side by side with one thread each like the earlier sweeps (19.5 minutes each; the test suite shared the CPU for the first few minutes). Then `seeds.py --stride 1` on both (3.3 minutes). Bits per character of the last step on the full validation split:
+
+| Seed | Weight decay | Default | `--stride 1` | `--kv-cache` |
+|---|---|---|---|---|
+| 1337 | 0.01 on everything | 2.237 | 2.178 | 2.179 |
+| 1337 | 0.1 on matrices only | 2.225 | 2.162 | 2.163 |
+| 1 | 0.01 on everything | 2.236 | 2.173 | 2.173 |
+| 1 | 0.1 on matrices only | 2.231 | 2.170 | 2.171 |
+
+Better on both seeds and all three scores: 0.012-0.016 bits per character on seed 1337 and 0.002-0.005 on seed 1, about 0.009 on average. That's the first change since the schedule that helped on every run, but the average is still just under one seed-to-seed standard deviation (about 0.01), so I'm calling it a small, consistent gain, not a proven one. Compared with `checkpoints/rope.pt` (the same recipe and seed without it), the seed-1337 model's weight matrices are 12% smaller in L2 norm (40.5 against 46.2) and its LayerNorm gains average 1.046 instead of 1.003. I expected the train/val gap to shrink, but train loss went down a little too (1.3374 against 1.3403), so the gap only moved from 0.209 to 0.203 nats. The gradient norm at the end was about 0.1 higher. These runs change both the amount of decay and which parameters get it, so I can't say yet which part did the work. Everything is in `results/rope_wd_eval.txt`.
+
+I didn't swap the main checkpoint. A 0.009 gain over two seeds isn't enough to justify rebuilding the demo and redoing every number the README quotes for the main model.
+
+**Tests.** New `tests/test_weight_decay.py`: the groups cover every parameter exactly once, with 803,072 decayed and 5,441 not in the small rotary model (both position types are checked, and the learned position table is decayed); a tied matrix appears once; the default optimizer has one group at 0.01 and trains step for step exactly like the old line; with a zero gradient, one step multiplies every matrix by exactly (1 - lr x decay) and leaves biases and LayerNorm untouched; and `train.py` prints the split and saves `weight_decay` in the checkpoint. `tests/test_resume.py` now also resumes a rotary run with `--weight-decay 0.1` and checks it ends bit for bit like an uninterrupted one, and refuses to resume with a different decay. I checked the new tests fail if `decay_groups` puts every parameter in the decayed group. All 304 tests pass.
+
+**Next.** Separate the two parts: train with 0.1 on everything, and with 0.01 on matrices only, to see which one gave the gain, and maybe try 0.2 if it was the amount.
+
 ## 2026-12-11: Weight tying on the rotary + cosine recipe
 
 **Why.** Weight tying was the one idea I'd tried that didn't help, but I only tried it on the learned-position model. The main model has since changed twice (rotary positions, then warmup + cosine decay), so it was worth checking whether tying behaves differently on the recipe that's actually in use, before spending GPU time on anything bigger.

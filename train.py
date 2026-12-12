@@ -10,6 +10,7 @@ Usage:
     python train.py --config small --lr-schedule cosine --grad-clip 1.0   # warmup, cosine decay, clipping
     python train.py --config small --tie-weights                          # one matrix for embedding and output
     python train.py --config small --pos-emb rope                         # rotary position embeddings
+    python train.py --config small --weight-decay 0.1                     # decay weight matrices only
     python train.py --config full --out checkpoints/full --resume         # continue an interrupted run
 
 Two checkpoints are written to --out: ckpt.pt holds the step with the best estimated validation
@@ -73,6 +74,9 @@ def parse_args():
                    help="learning rate at the last step for --lr-schedule cosine (default: learning rate / 10)")
     p.add_argument("--grad-clip", type=float, default=0.0,
                    help="clip the gradient's global norm to this value before each step (0 = off)")
+    p.add_argument("--weight-decay", type=float, default=None,
+                   help="AdamW weight decay on the weight matrices only, with biases and LayerNorm left alone "
+                        "(default: PyTorch's 0.01 on every parameter, how the committed checkpoints were trained)")
     p.add_argument("--tie-weights", action="store_true",
                    help="share one matrix between the token embedding and the output layer")
     p.add_argument("--pos-emb", choices=list(POS_EMBS), default="learned",
@@ -115,6 +119,53 @@ def get_lr(it, max_iters, learning_rate, schedule="constant", warmup_iters=100, 
     decay_steps = max(1, max_iters - 1 - warmup_iters)
     progress = min(1.0, (it - warmup_iters) / decay_steps)
     return min_lr + 0.5 * (1.0 + math.cos(math.pi * progress)) * (learning_rate - min_lr)
+
+
+def decay_groups(model) -> tuple[list, list]:
+    """Split the parameters into the ones weight decay should shrink and the ones it shouldn't.
+
+    Decayed: every parameter with 2 or more dimensions, which here means the Linear weights
+    (C, C), (3C, C), (4C, C), (C, 4C), (vocab, C) and the embedding tables (vocab, C) and
+    (block_size, C). These are the matrices that mix features, and pulling them a little towards
+    zero every step keeps any one of them from growing large to fit the training text.
+
+    Not decayed: the 1-D parameters, i.e. every bias (n,) and the LayerNorm gains and shifts (C,).
+    A LayerNorm gain of 1 means "keep the normalised value as it is", so decaying it towards 0
+    would fight the normalisation instead of regularising anything, and biases only shift a
+    layer's output, so they can't overfit the way a matrix can. This is the split nanoGPT and
+    GPT-2 use.
+
+    named_parameters() lists a tied embedding/output matrix once, so it isn't counted twice.
+    """
+    decay, no_decay = [], []
+    for _, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        (decay if param.dim() >= 2 else no_decay).append(param)
+    return decay, no_decay
+
+
+def make_optimizer(model, learning_rate: float, weight_decay: float | None = None):
+    """AdamW for `model`.
+
+    weight_decay=None keeps the original setup: one parameter group and PyTorch's default decay
+    of 0.01 on every parameter, LayerNorm and biases included. Every committed checkpoint and
+    every result so far was trained that way, so the default doesn't change them.
+
+    With a weight_decay value there are two groups: the weight matrices decayed by that amount
+    and the biases and LayerNorm parameters not decayed at all (see decay_groups). AdamW's
+    decay is decoupled from the gradient: every step multiplies each decayed weight by
+    (1 - lr * weight_decay) and then applies the usual Adam update, so with the cosine schedule
+    the shrinking is strongest at the peak rate and fades as the rate decays.
+    """
+    if weight_decay is None:
+        return torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    decay, no_decay = decay_groups(model)
+    return torch.optim.AdamW(
+        [{"params": decay, "weight_decay": weight_decay},
+         {"params": no_decay, "weight_decay": 0.0}],
+        lr=learning_rate,
+    )
 
 
 @torch.no_grad()
@@ -193,6 +244,7 @@ def training_settings(args, cfg, text: str) -> dict:
         "warmup_iters": args.warmup_iters,
         "min_lr": args.min_lr,
         "grad_clip": args.grad_clip,
+        "weight_decay": args.weight_decay,  # None in resume files from before --weight-decay, the same default
         "tie_weights": args.tie_weights,
         "pos_emb": args.pos_emb,
         "seed": args.seed,
@@ -294,7 +346,11 @@ def main():
     )
     print(f"random-guess loss would be ln({tok.vocab_size}) = {math.log(tok.vocab_size):.4f}")
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg["learning_rate"])
+    optimizer = make_optimizer(model, cfg["learning_rate"], args.weight_decay)
+    if args.weight_decay is not None:
+        decay, no_decay = decay_groups(model)
+        print(f"weight decay: {args.weight_decay:g} on {sum(p.numel() for p in decay):,} weight-matrix parameters, "
+              f"none on {sum(p.numel() for p in no_decay):,} bias and LayerNorm parameters")
     schedule = dict(schedule=args.lr_schedule, warmup_iters=args.warmup_iters, min_lr=args.min_lr)
     if args.lr_schedule != "constant" or args.grad_clip > 0:
         print(
@@ -340,6 +396,7 @@ def main():
                 "lr_schedule": args.lr_schedule,
                 "warmup_iters": args.warmup_iters if args.lr_schedule == "cosine" else 0,
                 "grad_clip": args.grad_clip,
+                "weight_decay": args.weight_decay,  # None: PyTorch's 0.01 on every parameter
                 # the random seed, so seeds.py can tell repeat runs of one recipe apart
                 "seed": args.seed,
             },

@@ -75,6 +75,20 @@ Those runs used learned positions, so once the main model became the rotary one 
 
 Same answer: tying was 0.004 bits per character better on seed 1337 and 0.015-0.018 worse on seed 1, so on average it is a little worse, by less than one seed-to-seed standard deviation. The browser engine runs tied rotary checkpoints too, but there's no reason to swap the main model. Everything is in [`results/rope_tied_eval.txt`](results/rope_tied_eval.txt).
 
+### Weight decay
+
+AdamW shrinks every weight a little each step (by `lr x weight_decay`), separately from the gradient. Until now `train.py` used PyTorch's default: 0.01 on every parameter, LayerNorm gains and biases included. `train.py --weight-decay 0.1` puts the parameters in two groups instead, the way GPT-2 and nanoGPT do: the weight matrices and embedding tables (803,072 parameters) are decayed by 0.1, and the biases and LayerNorm gains and shifts (5,441) aren't decayed at all, since pulling a LayerNorm gain towards 0 works against the normalisation instead of regularising anything. I trained the main recipe (rotary, warmup + cosine) with it on the same two seeds as before, side by side with one thread each (19.5 minutes):
+
+| Seed | Weight decay | Default | `--stride 1` | `--kv-cache` |
+|---|---|---|---|---|
+| 1337 | 0.01 on everything | 2.237 | 2.178 | 2.179 |
+| 1337 | 0.1 on matrices only | 2.225 | 2.162 | 2.163 |
+| 1 | 0.01 on everything | 2.236 | 2.173 | 2.173 |
+| 1 | 0.1 on matrices only | 2.231 | 2.170 | 2.171 |
+| Mean | new - old | -0.009 | -0.010 | -0.009 |
+
+It was better on both seeds and all three ways of scoring, by 0.012-0.016 bits per character on seed 1337 and 0.002-0.005 on seed 1. The average gain of about 0.009 is still a little under one seed-to-seed standard deviation, so it is a small, consistent improvement rather than a proven one. The weight matrices of the seed-1337 model end up 12% smaller in L2 norm than `checkpoints/rope.pt`, the same recipe and seed without it (40.5 against 46.2), and its LayerNorm gains, no longer pulled towards 0, average 1.046 instead of 1.003. Train loss went down slightly as well as validation loss, so the gap between them barely moved (0.203 against 0.209 nats on seed 1337). The run changes two things at once, the amount of decay and which parameters get it, so it doesn't say which of the two helped. The default stays as it was, so every committed checkpoint and earlier result is reproducible. Everything, including both training logs, is in [`results/rope_wd_eval.txt`](results/rope_wd_eval.txt).
+
 ### Seed-to-seed spread
 
 Every result above is one training run, and the seed alone (starting weights, batch order, dropout masks) changes the outcome. `seeds.py` trains one recipe once per seed and scores each checkpoint with `evaluate.py`. I trained the character model with both schedules on seeds 1, 2 and 3, 5,000 steps each on a 2-core CPU, and added the earlier seed-1337 runs from the schedule table:
@@ -247,6 +261,7 @@ python train.py --config small --tokenizer bpe --out checkpoints/bpe # byte-pair
 python train.py --config small --max-iters 5000 --lr-schedule cosine --out checkpoints/cosine   # warmup + cosine decay
 python train.py --config small --lr-schedule cosine --warmup-iters 200 --min-lr 5e-5 --grad-clip 1.0
 python train.py --config small --tie-weights --out checkpoints/tied     # one matrix for the embedding and output layer
+python train.py --config small --weight-decay 0.1 --out checkpoints/wd  # decay the weight matrices, not biases or LayerNorm
 python train.py --config small --pos-emb rope --out checkpoints/rope    # rotary position embeddings instead of a position table
 python sample.py --tokens 1000 --top-k 20 --num-samples 3
 python sample.py --tokens 1000 --top-p 0.9                          # nucleus sampling: drop the unlikely tail at each step
@@ -277,6 +292,8 @@ ids.map(id => d.push(id)).join("");            // holds back a character split a
 ```
 
 `--lr-schedule cosine` ramps the learning rate up linearly for `--warmup-iters` steps (100 by default), then follows half a cosine from `--learning-rate` down to `--min-lr` (a tenth of it by default) at the last step. `--grad-clip N` rescales all the gradients together whenever their combined norm is above N. Both are off by default, so the default command trains exactly as before. With either one on, the progress lines also show the learning rate and the average gradient norm, and the checkpoint records the settings (`lr_schedule`, `warmup_iters`, `grad_clip`, `learning_rate`).
+
+`--weight-decay N` builds AdamW with two parameter groups: every parameter with two or more dimensions (the Linear weights and embedding tables) is decayed by N, and the 1-D ones (biases, LayerNorm gains and shifts) by 0. Without it the optimizer is exactly as before, one group with PyTorch's default of 0.01 on everything. The value is saved in the checkpoint as `weight_decay` (`None` for the default) and is one of the settings `--resume` checks.
 
 `--tie-weights` sets `tie_weights` in the model config, so the checkpoint, `sample.py`, `evaluate.py`, `app.py` and `export_web.py` all rebuild the model tied. The checkpoint stores the shared matrix once, and the exported page leaves `lm_head.weight` out, because `web/engine.js` scores tokens with the embedding matrix when it is missing. Checkpoints saved before the option existed load untied, as they were trained.
 
@@ -359,6 +376,7 @@ characters -> token embedding + position embedding   (the main model, trained wi
 | `split_text` | `data.py` | First 90% of the characters for training, last 10% for validation, split before tokenizing so every tokenizer is validated on the same text |
 | `clean_article`, `build_corpus` | `prepare_malay.py` | Turns Malay Wikipedia into training text: keeps the prose paragraphs of each article (ASCII punctuation, no empty template brackets, nothing after "Rujukan"), drops stubs, then takes the first article of every page, the second of every page and so on, stopping before the target length |
 | `get_batch` | `data.py` | Samples random 64-character chunks; targets are the inputs shifted by one |
+| `decay_groups`, `make_optimizer` | `train.py` | Builds AdamW: by default one group with PyTorch's 0.01 decay on everything; with `--weight-decay N`, the 2-D weight matrices decayed by N and the biases and LayerNorm parameters not decayed (a tied matrix is listed once) |
 | `get_lr` | `train.py` | The learning rate for each step: constant, or a linear warmup followed by a cosine decay to a tenth of the peak; the training loop can also clip the gradient norm before each AdamW step |
 | `MultiHeadAttention` | `model.py` | Causal self-attention with four 32-wide heads computed together: one `Linear(C, 3C)` makes every head's queries, keys and values, the heads become a batch axis, queries and keys score every earlier character (scaled by 1/sqrt(head_size)), a lower-triangular mask hides the future, softmax weights the values, and the heads are concatenated and projected |
 | `rope_tables`, `apply_rope` | `model.py` | Rotary position embeddings (`--pos-emb rope`): the cos and sin of every pair's angle for each window position, and the rotation of each head's queries and keys by them, so a query and a key score by their distance apart; attention rotates queries at their window positions and every key, cached or new, at its own |
@@ -394,6 +412,7 @@ characters -> token embedding + position embedding   (the main model, trained wi
 | Dropout | 0.1 | 0.2 |
 | Learning rate (AdamW) | 1e-3 | 3e-4 |
 | Schedule | constant by default; the committed main model uses `--lr-schedule cosine` | constant |
+| Weight decay (AdamW) | 0.01 on every parameter by default (`--weight-decay 0.1` optional: matrices only) | 0.01 on every parameter |
 | Embedding and output weights | separate (`--tie-weights` optional) | separate |
 | Positions | learned table by default; the committed main model uses `--pos-emb rope` | learned table |
 | Steps | 5,000 | 5,000 |
@@ -417,7 +436,7 @@ gpt-from-scratch/
 ├── data.py               dataset download, batching, device selection
 ├── prepare_malay.py      builds a Malay training text from Malay Wikipedia
 ├── bigram.py             baseline model
-├── train.py              training loop, learning-rate schedule, evaluation, checkpointing, resuming, full-split score at the end
+├── train.py              training loop, learning-rate schedule, weight-decay groups, evaluation, checkpointing, resuming, full-split score at the end
 ├── sample.py             text generation from a checkpoint (temperature, top-k, top-p, optional key/value cache)
 ├── evaluate.py           bits per character on the full validation split, overall, by context length, through a shorter window or through the key/value cache
 ├── seeds.py              trains one recipe with several seeds and reports the spread
@@ -477,6 +496,7 @@ gpt-from-scratch/
 - [x] Learning-rate warmup, cosine decay and gradient clipping (`train.py --lr-schedule cosine --grad-clip`; 2.273 vs 2.341 bits per character)
 - [x] Weight tying between the embedding and output layer (`train.py --tie-weights`; no gain at this size: 2.283 vs 2.273 bits per character)
   - [x] Check it again on the main recipe, rotary + warmup and cosine, over 2 seeds (still no gain: 2.183 vs 2.176 bits per character through the cache, with one seed better and one worse)
+- [x] AdamW weight decay on the weight matrices only, with biases and LayerNorm left alone (`train.py --weight-decay`; 0.1 on the main recipe: 2.167 vs 2.176 bits per character through the cache over 2 seeds, better on both but within the noise)
 - [x] Seed-to-seed spread of the `small` config (`seeds.py`; std of 0.009-0.010 bits per character over 3 seeds, schedule gain 2.0% averaged over 4)
 - [x] Keep the last step as well as the best-estimated one (`final.pt`, `seeds.py --pick both`; the last step was 0.011 bits per character better in all 4 runs where they differed)
 - [x] Score both checkpoints on the whole validation split at the end of training (`val_full` in each checkpoint; about 3 s per checkpoint on one CPU core), and make the last step `seeds.py`'s default
