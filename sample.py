@@ -24,7 +24,8 @@ def main():
     p.add_argument("--ckpt", default="checkpoints/rope.pt")
     p.add_argument("--prompt", default="\n")
     p.add_argument("--tokens", type=int, default=500)
-    p.add_argument("--temperature", type=float, default=1.0, help="<1 = safer, >1 = wilder")
+    p.add_argument("--temperature", type=float, default=1.0,
+                   help="temperature for sampling; 0 = greedy (argmax), <1 = safer, >1 = wilder")
     p.add_argument("--top-k", type=int, default=None, help="sample only from the k most likely tokens")
     p.add_argument("--top-p", type=float, default=None,
                    help="nucleus sampling: only the most likely tokens that together hold this much probability, e.g. 0.9")
@@ -38,6 +39,8 @@ def main():
 
     try:
         check_top_p(args.top_p)
+        if args.temperature < 0:
+            raise ValueError(f"temperature must be non-negative, got {args.temperature}")
     except ValueError as e:
         p.error(str(e))
     if args.seed is not None:

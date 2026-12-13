@@ -95,6 +95,38 @@ def test_shorter_than_block_and_generate():
     assert out.shape == (3, 5 + TINY.block_size + 4)
 
 
+def test_greedy_decoding_temperature_zero():
+    torch.manual_seed(5)
+    model = GPT(TINY).eval()
+    idx = random_ids(TINY, B=2, T=4)
+
+    # Deterministic generation across multiple calls
+    out1 = model.generate(idx, max_new_tokens=8, temperature=0.0)
+    out2 = model.generate(idx, max_new_tokens=8, temperature=0.0)
+    assert torch.equal(out1, out2)
+
+    # Matches step-by-step argmax manually
+    curr = idx.clone()
+    for _ in range(8):
+        logits, _ = model(curr[:, -TINY.block_size:])
+        next_token = torch.argmax(logits[:, -1, :], dim=-1, keepdim=True)
+        curr = torch.cat((curr, next_token), dim=1)
+    assert torch.equal(out1, curr)
+
+    # Works with int 0 and kv_cache
+    out_cached = model.generate(idx, max_new_tokens=8, temperature=0, use_cache=True)
+    assert torch.equal(out1, out_cached)
+
+
+def test_temperature_validation():
+    model = GPT(TINY).eval()
+    idx = random_ids(TINY, B=1, T=4)
+    with pytest.raises(ValueError, match="temperature must be non-negative"):
+        model.generate(idx, max_new_tokens=2, temperature=-0.5)
+    with pytest.raises(ValueError, match="temperature must be non-negative"):
+        GPT._sample(torch.randn(2, TINY.vocab_size), temperature=-1.0, top_k=None)
+
+
 def test_parameter_count_unchanged():
     # Fusing q/k/v only regroups weights: the count must match the per-head model.
     assert GPT(TINY).num_params() == LegacyGPT(TINY).num_params()

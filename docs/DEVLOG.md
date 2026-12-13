@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-13: Support greedy decoding via argmax when temperature is 0
+
+Sampling with `--temperature 0` in `sample.py` or `model.generate()` previously divided logits by zero before the softmax step. In autoregressive language generation, temperature 0 represents greedy decoding, where the model deterministically picks the highest-logit token at each position instead of sampling.
+
+`GPT._sample` now checks if temperature is zero and returns `torch.argmax(logits, dim=-1, keepdim=True)` directly. Negative temperatures now raise a `ValueError` in both `_sample` and at the start of `generate`. The CLI argument description in `sample.py` was updated to document temperature 0 as greedy decoding, and invalid negative inputs are rejected cleanly by the argument parser.
+
+Added unit tests in `tests/test_model.py` covering greedy decoding with float 0.0 and integer 0, deterministic repeat generation, agreement with manual step-by-step argmax, KV cache compatibility, and validation of negative temperatures.
+
 ## 2026-12-12: Weight decay on the weight matrices only
 
 **Why.** The optimizer line in `train.py` had never been looked at: `torch.optim.AdamW(model.parameters(), lr=...)`, which means PyTorch's default weight decay of 0.01 on every parameter, including the LayerNorm gains and all the biases. GPT-2 and nanoGPT use a much stronger decay (0.1) but only on the weight matrices. The small model also still has a clear gap between train and validation loss (about 0.21 nats at the end), so regularising the matrices harder seemed worth one more cheap CPU check before the GPU run.

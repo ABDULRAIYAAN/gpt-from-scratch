@@ -371,9 +371,15 @@ class GPT(nn.Module):
     def _sample(logits, temperature: float, top_k: int | None, top_p: float | None = None):
         """Draw one token per row from logits (B, vocab_size), returning (B, 1).
 
-        Temperature scales the logits first, then top-k and top-p remove unlikely tokens
-        (top-p is measured on what top-k left, renormalised), and the rest are sampled.
+        A temperature of 0 selects the token with the highest logit directly (argmax).
+        For positive temperature, temperature scales the logits first, then top-k and top-p
+        remove unlikely tokens (top-p is measured on what top-k left, renormalised), and
+        the rest are sampled.
         """
+        if temperature < 0.0:
+            raise ValueError(f"temperature must be non-negative, got {temperature}")
+        if temperature == 0.0:
+            return torch.argmax(logits, dim=-1, keepdim=True)  # (B, 1)
         logits = logits / temperature
         if top_k is not None:
             v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
@@ -395,9 +401,13 @@ class GPT(nn.Module):
         next_logits). That is much faster for long samples, but not token-for-token identical
         past the first window.
 
+        temperature=0 selects the token with the highest logit (greedy argmax decoding).
+
         top_p (nucleus sampling) keeps, at each step, only the most likely tokens whose
         probabilities add up to top_p; see top_p_filter. None or 1.0 keeps every token.
         """
+        if temperature < 0.0:
+            raise ValueError(f"temperature must be non-negative, got {temperature}")
         check_top_p(top_p)
         if top_p is not None and top_p >= 1.0:
             top_p = None  # keep everything, and skip the sort so the samples match top_p=None exactly
