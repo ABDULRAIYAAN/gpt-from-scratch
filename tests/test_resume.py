@@ -100,7 +100,8 @@ def test_resume_refuses_a_run_with_different_settings(tmp_path):
     out = tmp_path / "run"
     assert train([*TINY, "--data", str(data), "--out", str(out), "--stop-at", "3"], tmp_path).returncode == 0
     for change, setting in ((["--learning-rate", "0.01"], "learning_rate"), (["--seed", "2"], "seed"),
-                            (["--max-iters", "24"], "max_iters"), (["--weight-decay", "0.1"], "weight_decay")):
+                            (["--max-iters", "24"], "max_iters"), (["--weight-decay", "0.1"], "weight_decay"),
+                            (["--weight-decay", "0.01", "--decay-all"], "decay_all")):
         result = train([*TINY, "--data", str(data), "--out", str(out), "--resume", *change], tmp_path)
         assert result.returncode != 0
         assert f"  {setting}:" in result.stderr and "different settings" in result.stderr

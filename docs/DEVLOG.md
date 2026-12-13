@@ -1,5 +1,26 @@
 # Devlog
 
+## 2026-12-14: Which half of the weight decay change helped?
+
+**Why.** Two days ago `--weight-decay 0.1` came out a little better on both seeds (0.009 bits per character on average), but it changed two things at once: the amount of decay went from 0.01 to 0.1, and the biases and LayerNorm stopped being decayed at all. I wanted to know which of those did the work before deciding whether it's worth putting into the main recipe.
+
+**What changed.** New `train.py --decay-all` flag. Together with `--weight-decay N` it puts every parameter back into one AdamW group decayed by N, biases and LayerNorm included, which is the shape of the default optimizer with a different amount. So `--weight-decay 0.1 --decay-all` is "the new amount, the old split", and plain `--weight-decay 0.01` is "the old amount, the new split". `--weight-decay 0.01 --decay-all` is exactly the default optimizer, which a test checks step for step. On its own `--decay-all` is refused, since the default already decays everything. The flag is saved in the checkpoint as `decay_all` and is one of the settings `--resume` compares, with resume files from before today read as `decay_all=False`.
+
+**The runs.** Seed 1337 only, since that's where the full change helped most (0.016 vs 0.003 on seed 1). Both ran through `seeds.py --kv-cache` side by side with one thread each, the same setup as the earlier sweeps, and took 16.5 minutes each. Then `seeds.py --stride 1` on both. Bits per character of the last step on the full validation split:
+
+| Weight decay | Default | `--stride 1` | `--kv-cache` |
+|---|---|---|---|
+| 0.01 on everything (the default) | 2.237 | 2.178 | 2.179 |
+| 0.01 on matrices only | 2.236 | 2.175 | 2.176 |
+| 0.1 on everything | 2.232 | 2.171 | 2.172 |
+| 0.1 on matrices only | 2.225 | 2.162 | 2.163 |
+
+Leaving biases and LayerNorm out at the old amount barely moved anything (0.001-0.003). Raising the amount on everything got about a third of the full gain (0.005-0.007). Only the two together got all of it (0.012-0.016). The weights explain why: with 0.1 on everything the average LayerNorm gain drops to 0.829, against 1.003 at the default and 1.046 when the gains are left alone, so the stronger decay is also squashing the normalisation. At 0.01 the pull on the gains is too weak for excluding them to matter. The weight matrices end up at an L2 norm of 41.8 with 0.1 on everything, close to the 40.5 of the matrices-only run, so both runs shrink the matrices about the same and the difference between them comes from the gains. This is a single seed, and every gap in the table is smaller than the seed-to-seed spread (about 0.01), so I'm treating it as a likely explanation, not a proven one. Logs and weight statistics are in `results/rope_wd_split_eval.txt`.
+
+**Tests.** Added five tests to `tests/test_weight_decay.py`: `--weight-decay 0.01 --decay-all` trains bit for bit like the default optimizer; with a zero gradient one step multiplies every parameter, LayerNorm gains and biases included, by (1 - lr x decay); `decay_all` without an amount raises; old resume settings without `decay_all` still match; and `train.py --decay-all` prints the right count, saves the flag and gives different LayerNorm weights from the matrices-only run, and refuses to run without `--weight-decay`. `tests/test_resume.py` also checks that `--resume` refuses a changed `decay_all`. I checked that three of the new tests fail if `--decay-all` quietly falls back to the two-group optimizer. All 311 tests pass.
+
+**Next.** Run seed 1 for both halves too, so the split rests on two seeds like the original comparison, and try 0.2 on matrices only to see if more decay keeps helping.
+
 ## 2026-12-13: Support greedy decoding via argmax when temperature is 0
 
 Sampling with `--temperature 0` in `sample.py` or `model.generate()` previously divided logits by zero before the softmax step. In autoregressive language generation, temperature 0 represents greedy decoding, where the model deterministically picks the highest-logit token at each position instead of sampling.

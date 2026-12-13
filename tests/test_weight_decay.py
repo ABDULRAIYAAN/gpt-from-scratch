@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from model import GPT, GPTConfig
-from train import decay_groups, make_optimizer
+from train import RESUME_FILE, decay_groups, make_optimizer, settings_mismatch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -128,3 +128,84 @@ def test_train_uses_and_saves_the_weight_decay(tmp_path):
     # Same seed and batches, so the only difference between the two runs is the decay.
     assert not torch.equal(runs["default"][1]["model"]["blocks.0.sa.qkv.weight"],
                            runs["wd"][1]["model"]["blocks.0.sa.qkv.weight"])
+
+
+def test_decay_all_at_001_is_exactly_the_default_optimizer():
+    # --weight-decay 0.01 --decay-all is the default spelled out: one group, 0.01 on everything.
+    # So the ablation runs differ from the committed recipe only in what they change.
+    a, b = small(), small()
+    opt_a = make_optimizer(a, 1e-3, 0.01, decay_all=True)
+    opt_b = make_optimizer(b, 1e-3)
+    assert len(opt_a.param_groups) == 1 and opt_a.param_groups[0]["weight_decay"] == 0.01
+    assert ids(opt_a.param_groups[0]["params"]) == ids(a.parameters())
+    x = torch.randint(0, 65, (2, 16), generator=torch.Generator().manual_seed(1))
+    for _ in range(3):
+        for model, opt in ((a, opt_a), (b, opt_b)):
+            torch.manual_seed(2)
+            _, loss = model(x, x)
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    for (na, pa), (_, pb) in zip(a.named_parameters(), b.named_parameters()):
+        assert torch.equal(pa, pb), na
+
+
+def test_decay_all_shrinks_layernorm_and_biases_too():
+    model = small()
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if n.endswith(".bias"):
+                p.fill_(0.5)  # biases start at 0, where shrinking can't be seen
+    before = {n: p.detach().clone() for n, p in model.named_parameters()}
+    lr, wd = 1e-3, 0.1
+    opt = make_optimizer(model, lr, wd, decay_all=True)
+    for p in model.parameters():
+        p.grad = torch.zeros_like(p)
+    opt.step()
+    for n, p in model.named_parameters():
+        assert torch.allclose(p, before[n] * (1 - lr * wd), rtol=0, atol=1e-9), n
+        assert not torch.equal(p, before[n]), n  # LayerNorm gains go from 1 to 0.9999, biases shrink
+
+
+def test_decay_all_needs_an_amount():
+    with pytest.raises(ValueError, match="weight_decay"):
+        make_optimizer(small(), 1e-3, None, decay_all=True)
+
+
+def test_resume_files_from_before_decay_all_still_match():
+    # A resume.pt written before --decay-all has no such setting; it decayed matrices only (or used
+    # the default), which is decay_all=False, so the same command can still carry it on.
+    old = {"pos_emb": "rope", "weight_decay": 0.1}
+    assert settings_mismatch(old, {**old, "decay_all": False}) == []
+    assert settings_mismatch(old, {**old, "decay_all": True}) == [f"  decay_all: False in {RESUME_FILE}, True now"]
+
+
+def test_train_decays_everything_with_decay_all(tmp_path):
+    data = tmp_path / "tiny.txt"
+    data.write_text("To be, or not to be, that is the question.\n" * 40, encoding="utf-8")
+    base = [
+        sys.executable, os.path.join(ROOT, "train.py"), "--config", "small", "--data", str(data),
+        "--device", "cpu", "--max-iters", "6", "--eval-interval", "3", "--eval-iters", "2",
+        "--batch-size", "4", "--block-size", "8", "--n-embd", "16", "--n-head", "2", "--n-layer", "1",
+        "--pos-emb", "rope", "--no-full-eval",
+    ]
+    runs = {}
+    for name, extra in (("matrices", ["--weight-decay", "0.5"]), ("all", ["--weight-decay", "0.5", "--decay-all"])):
+        out = tmp_path / name
+        result = subprocess.run([*base, "--out", str(out), *extra], capture_output=True, text=True,
+                                cwd=tmp_path, timeout=120)
+        assert result.returncode == 0, result.stderr
+        runs[name] = (result.stdout, torch.load(out / "final.pt", map_location="cpu", weights_only=False))
+
+    stdout, ckpt = runs["all"]
+    assert ckpt["weight_decay"] == 0.5 and ckpt["decay_all"] is True
+    n_params = sum(v.numel() for v in ckpt["model"].values())
+    assert f"weight decay: 0.5 on all {n_params:,} parameters, biases and LayerNorm included" in stdout
+    assert runs["matrices"][1]["decay_all"] is False
+    # Same seed and batches, so decaying the LayerNorm gains as well is the only reason they differ.
+    assert not torch.equal(runs["all"][1]["model"]["ln_f.weight"], runs["matrices"][1]["model"]["ln_f.weight"])
+
+    # Without an amount it refuses, since the default already decays everything by 0.01.
+    result = subprocess.run([*base, "--out", str(tmp_path / "bad"), "--decay-all"], capture_output=True,
+                            text=True, cwd=tmp_path, timeout=120)
+    assert result.returncode != 0 and "--decay-all needs --weight-decay" in result.stderr

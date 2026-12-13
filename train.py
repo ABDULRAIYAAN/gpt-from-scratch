@@ -11,6 +11,7 @@ Usage:
     python train.py --config small --tie-weights                          # one matrix for embedding and output
     python train.py --config small --pos-emb rope                         # rotary position embeddings
     python train.py --config small --weight-decay 0.1                     # decay weight matrices only
+    python train.py --config small --weight-decay 0.1 --decay-all         # ... or every parameter
     python train.py --config full --out checkpoints/full --resume         # continue an interrupted run
 
 Two checkpoints are written to --out: ckpt.pt holds the step with the best estimated validation
@@ -77,6 +78,9 @@ def parse_args():
     p.add_argument("--weight-decay", type=float, default=None,
                    help="AdamW weight decay on the weight matrices only, with biases and LayerNorm left alone "
                         "(default: PyTorch's 0.01 on every parameter, how the committed checkpoints were trained)")
+    p.add_argument("--decay-all", action="store_true",
+                   help="with --weight-decay, decay every parameter by that amount, biases and LayerNorm included "
+                        "(one group, like the default), to tell the amount of decay apart from which parameters get it")
     p.add_argument("--tie-weights", action="store_true",
                    help="share one matrix between the token embedding and the output layer")
     p.add_argument("--pos-emb", choices=list(POS_EMBS), default="learned",
@@ -145,7 +149,7 @@ def decay_groups(model) -> tuple[list, list]:
     return decay, no_decay
 
 
-def make_optimizer(model, learning_rate: float, weight_decay: float | None = None):
+def make_optimizer(model, learning_rate: float, weight_decay: float | None = None, decay_all: bool = False):
     """AdamW for `model`.
 
     weight_decay=None keeps the original setup: one parameter group and PyTorch's default decay
@@ -157,9 +161,18 @@ def make_optimizer(model, learning_rate: float, weight_decay: float | None = Non
     decay is decoupled from the gradient: every step multiplies each decayed weight by
     (1 - lr * weight_decay) and then applies the usual Adam update, so with the cosine schedule
     the shrinking is strongest at the peak rate and fades as the rate decays.
+
+    decay_all=True puts every parameter back in one group, decayed by weight_decay, the same shape
+    as the default but with a chosen amount. It exists to split the two things --weight-decay 0.1
+    changes at once: how much decay (0.01 -> 0.1) and which parameters get it (all -> matrices).
+    weight_decay=0.01 with decay_all is exactly the default optimizer.
     """
+    if decay_all and weight_decay is None:
+        raise ValueError("decay_all needs a weight_decay amount (the default already decays every parameter by 0.01)")
     if weight_decay is None:
         return torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    if decay_all:
+        return torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     decay, no_decay = decay_groups(model)
     return torch.optim.AdamW(
         [{"params": decay, "weight_decay": weight_decay},
@@ -245,6 +258,7 @@ def training_settings(args, cfg, text: str) -> dict:
         "min_lr": args.min_lr,
         "grad_clip": args.grad_clip,
         "weight_decay": args.weight_decay,  # None in resume files from before --weight-decay, the same default
+        "decay_all": args.decay_all,
         "tie_weights": args.tie_weights,
         "pos_emb": args.pos_emb,
         "seed": args.seed,
@@ -256,6 +270,8 @@ def settings_mismatch(saved: dict, now: dict) -> list[str]:
     """One line per setting that differs between the interrupted run and this command."""
     if "pos_emb" in now:
         saved = {"pos_emb": "learned", **saved}  # resume files written before --pos-emb existed used learned positions
+    if "decay_all" in now:
+        saved = {"decay_all": False, **saved}  # and ones from before --decay-all decayed matrices only (or used the default)
     return [f"  {k}: {saved.get(k)!r} in {RESUME_FILE}, {now.get(k)!r} now"
             for k in sorted(set(saved) | set(now)) if saved.get(k) != now.get(k)]
 
@@ -346,8 +362,13 @@ def main():
     )
     print(f"random-guess loss would be ln({tok.vocab_size}) = {math.log(tok.vocab_size):.4f}")
 
-    optimizer = make_optimizer(model, cfg["learning_rate"], args.weight_decay)
-    if args.weight_decay is not None:
+    if args.decay_all and args.weight_decay is None:
+        raise SystemExit("--decay-all needs --weight-decay (without it every parameter is already decayed by 0.01)")
+    optimizer = make_optimizer(model, cfg["learning_rate"], args.weight_decay, args.decay_all)
+    if args.decay_all:
+        print(f"weight decay: {args.weight_decay:g} on all {model.num_params():,} parameters, "
+              f"biases and LayerNorm included")
+    elif args.weight_decay is not None:
         decay, no_decay = decay_groups(model)
         print(f"weight decay: {args.weight_decay:g} on {sum(p.numel() for p in decay):,} weight-matrix parameters, "
               f"none on {sum(p.numel() for p in no_decay):,} bias and LayerNorm parameters")
@@ -397,6 +418,7 @@ def main():
                 "warmup_iters": args.warmup_iters if args.lr_schedule == "cosine" else 0,
                 "grad_clip": args.grad_clip,
                 "weight_decay": args.weight_decay,  # None: PyTorch's 0.01 on every parameter
+                "decay_all": args.decay_all,        # True: weight_decay on biases and LayerNorm too
                 # the random seed, so seeds.py can tell repeat runs of one recipe apart
                 "seed": args.seed,
             },
