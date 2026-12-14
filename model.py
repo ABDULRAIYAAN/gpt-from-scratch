@@ -406,6 +406,8 @@ class GPT(nn.Module):
         top_p (nucleus sampling) keeps, at each step, only the most likely tokens whose
         probabilities add up to top_p; see top_p_filter. None or 1.0 keeps every token.
         """
+        if max_new_tokens < 0:
+            raise ValueError(f"max_new_tokens must be non-negative, got {max_new_tokens}")
         if temperature < 0.0:
             raise ValueError(f"temperature must be non-negative, got {temperature}")
         check_top_p(top_p)

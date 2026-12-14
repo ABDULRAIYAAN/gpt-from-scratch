@@ -16,7 +16,6 @@ def random_ids(config, B=2, T=None, seed=0):
     g = torch.Generator().manual_seed(seed)
     return torch.randint(config.vocab_size, (B, T or config.block_size), generator=g)
 
-
 def test_attention_is_one_fused_linear():
     sa = MultiHeadAttention(TINY)
     assert sa.qkv.weight.shape == (3 * TINY.n_embd, TINY.n_embd)
@@ -125,6 +124,16 @@ def test_temperature_validation():
         model.generate(idx, max_new_tokens=2, temperature=-0.5)
     with pytest.raises(ValueError, match="temperature must be non-negative"):
         GPT._sample(torch.randn(2, TINY.vocab_size), temperature=-1.0, top_k=None)
+
+
+def test_max_new_tokens_validation():
+    model = GPT(TINY).eval()
+    idx = random_ids(TINY, B=1, T=4)
+    with pytest.raises(ValueError, match="max_new_tokens must be non-negative"):
+        model.generate(idx, max_new_tokens=-1)
+    # Zero is allowed and returns idx unchanged
+    out = model.generate(idx, max_new_tokens=0)
+    assert torch.equal(out, idx)
 
 
 def test_parameter_count_unchanged():

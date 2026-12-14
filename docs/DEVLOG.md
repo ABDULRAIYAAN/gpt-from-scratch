@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-14: Validate max_new_tokens in GPT.generate
+
+**Why.** Calling `generate()` with a negative token count silently skipped generation and returned the input prompt unchanged because `range(max_new_tokens)` is empty for negative numbers. Passing invalid generation parameters like negative temperature or invalid `top_p` already raised explicit `ValueError` exceptions, so `max_new_tokens` was inconsistent in allowing negative values to pass quietly.
+
+**What changed.** Added validation for `max_new_tokens` in `GPT.generate()`. If `max_new_tokens < 0`, it raises a `ValueError` with a clear message. Generating zero tokens remains allowed and returns the input sequence directly without doing any forward passes.
+
+**Tests.** Added `test_max_new_tokens_validation` in `tests/test_model.py` verifying that negative counts raise a `ValueError` and that generating zero tokens returns the input sequence unchanged. All existing tests continue to pass.
+
 ## 2026-12-14: Which half of the weight decay change helped?
 
 **Why.** Two days ago `--weight-decay 0.1` came out a little better on both seeds (0.009 bits per character on average), but it changed two things at once: the amount of decay went from 0.01 to 0.1, and the biases and LayerNorm stopped being decayed at all. I wanted to know which of those did the work before deciding whether it's worth putting into the main recipe.
