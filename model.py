@@ -378,6 +378,9 @@ class GPT(nn.Module):
         """
         if temperature < 0.0:
             raise ValueError(f"temperature must be non-negative, got {temperature}")
+        if top_k is not None and top_k <= 0:
+            raise ValueError(f"top_k must be positive, got {top_k}")
+        check_top_p(top_p)
         if temperature == 0.0:
             return torch.argmax(logits, dim=-1, keepdim=True)  # (B, 1)
         logits = logits / temperature
@@ -410,6 +413,8 @@ class GPT(nn.Module):
             raise ValueError(f"max_new_tokens must be non-negative, got {max_new_tokens}")
         if temperature < 0.0:
             raise ValueError(f"temperature must be non-negative, got {temperature}")
+        if top_k is not None and top_k <= 0:
+            raise ValueError(f"top_k must be positive, got {top_k}")
         check_top_p(top_p)
         if top_p is not None and top_p >= 1.0:
             top_p = None  # keep everything, and skip the sort so the samples match top_p=None exactly

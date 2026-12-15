@@ -126,6 +126,26 @@ def test_temperature_validation():
         GPT._sample(torch.randn(2, TINY.vocab_size), temperature=-1.0, top_k=None)
 
 
+def test_top_k_validation():
+    model = GPT(TINY).eval()
+    idx = random_ids(TINY, B=1, T=4)
+    for invalid_k in (0, -1, -5):
+        with pytest.raises(ValueError, match="top_k must be positive"):
+            model.generate(idx, max_new_tokens=2, top_k=invalid_k)
+        with pytest.raises(ValueError, match="top_k must be positive"):
+            GPT._sample(torch.randn(2, TINY.vocab_size), temperature=1.0, top_k=invalid_k)
+
+
+def test_top_p_validation():
+    model = GPT(TINY).eval()
+    idx = random_ids(TINY, B=1, T=4)
+    for invalid_p in (0.0, -0.5, 1.5):
+        with pytest.raises(ValueError, match="top_p must be in"):
+            model.generate(idx, max_new_tokens=2, top_p=invalid_p)
+        with pytest.raises(ValueError, match="top_p must be in"):
+            GPT._sample(torch.randn(2, TINY.vocab_size), temperature=1.0, top_k=None, top_p=invalid_p)
+
+
 def test_max_new_tokens_validation():
     model = GPT(TINY).eval()
     idx = random_ids(TINY, B=1, T=4)

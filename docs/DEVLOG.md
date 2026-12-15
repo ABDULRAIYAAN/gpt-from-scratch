@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-15: Validate sampling parameters in GPT.generate and _sample
+
+**Why.** Passing non-positive values for `top_k` (such as 0 or negative integers) led to an unhelpful PyTorch `RuntimeError` inside `torch.topk` during generation, or failed silently if `max_new_tokens=0`. While `temperature` and `top_p` were already validated in `generate()`, `top_k` lacked parameter validation, and `_sample()` did not validate `top_p` upfront before sampling.
+
+**What changed.** Added validation for `top_k` in both `GPT.generate()` and `GPT._sample()`, raising a `ValueError` with an informative error message when `top_k <= 0`. Also ensured `check_top_p(top_p)` runs at the top of `_sample()` alongside temperature and top-k validation.
+
+**Tests.** Added `test_top_k_validation` and `test_top_p_validation` in `tests/test_model.py` verifying that invalid sampling arguments raise `ValueError` in both `GPT.generate()` and `GPT._sample()`. All existing tests continue to pass.
+
 ## 2026-12-14: Validate max_new_tokens in GPT.generate
 
 **Why.** Calling `generate()` with a negative token count silently skipped generation and returned the input prompt unchanged because `range(max_new_tokens)` is empty for negative numbers. Passing invalid generation parameters like negative temperature or invalid `top_p` already raised explicit `ValueError` exceptions, so `max_new_tokens` was inconsistent in allowing negative values to pass quietly.
