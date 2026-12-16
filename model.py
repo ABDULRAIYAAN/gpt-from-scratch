@@ -409,6 +409,14 @@ class GPT(nn.Module):
         top_p (nucleus sampling) keeps, at each step, only the most likely tokens whose
         probabilities add up to top_p; see top_p_filter. None or 1.0 keeps every token.
         """
+        if not isinstance(idx, torch.Tensor):
+            raise TypeError(f"idx must be a torch.Tensor, got {type(idx).__name__}")
+        if idx.dim() != 2:
+            raise ValueError(f"idx must be a 2D tensor of shape (B, T), got {idx.dim()}D tensor")
+        if idx.size(1) == 0:
+            raise ValueError("idx context cannot be empty (sequence length must be at least 1)")
+        if idx.dtype not in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8):
+            raise TypeError(f"idx must be an integer tensor, got {idx.dtype}")
         if max_new_tokens < 0:
             raise ValueError(f"max_new_tokens must be non-negative, got {max_new_tokens}")
         if temperature < 0.0:

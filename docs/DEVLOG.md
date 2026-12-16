@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-16: Validate prompt tensor in GPT.generate
+
+**Why.** Calling `GPT.generate` with an invalid prompt tensor previously led to confusing PyTorch errors inside lower-level modules. Passing a Python list or 1D tensor crashed with indexing or shape unpacking errors, passing an empty sequence length caused an `IndexError` during logits slicing, and passing floating-point tensors failed deep inside `nn.Embedding`.
+
+**What changed.** Added upfront validation for `idx` at the top of `GPT.generate`. The method now checks that `idx` is a `torch.Tensor` of integer dtype (`TypeError` otherwise), and that it is 2-dimensional with context length greater than zero (`ValueError` otherwise), providing clear, actionable error messages.
+
+**Tests.** Added `test_generate_idx_validation` in `tests/test_model.py` covering non-tensor inputs, 1D and 3D tensors, empty contexts (T=0), and non-integer dtypes (float and bool), as well as verifying that int32 tensors work. All existing tests continue to pass.
+
 ## 2026-12-15: Validate sampling parameters in GPT.generate and _sample
 
 **Why.** Passing non-positive values for `top_k` (such as 0 or negative integers) led to an unhelpful PyTorch `RuntimeError` inside `torch.topk` during generation, or failed silently if `max_new_tokens=0`. While `temperature` and `top_p` were already validated in `generate()`, `top_k` lacked parameter validation, and `_sample()` did not validate `top_p` upfront before sampling.

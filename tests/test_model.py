@@ -156,6 +156,36 @@ def test_max_new_tokens_validation():
     assert torch.equal(out, idx)
 
 
+def test_generate_idx_validation():
+    model = GPT(TINY).eval()
+    valid_idx = random_ids(TINY, B=1, T=4)
+
+    # Invalid type
+    for non_tensor in ([1, 2, 3], [[1, 2, 3]], "hello", 42):
+        with pytest.raises(TypeError, match="idx must be a torch.Tensor"):
+            model.generate(non_tensor, max_new_tokens=2)
+
+    # Invalid rank (must be 2D)
+    with pytest.raises(ValueError, match="idx must be a 2D tensor"):
+        model.generate(torch.tensor([1, 2, 3]), max_new_tokens=2)
+    with pytest.raises(ValueError, match="idx must be a 2D tensor"):
+        model.generate(valid_idx.unsqueeze(0), max_new_tokens=2)
+
+    # Invalid length (empty context)
+    with pytest.raises(ValueError, match="idx context cannot be empty"):
+        model.generate(torch.empty((1, 0), dtype=torch.long), max_new_tokens=2)
+
+    # Invalid dtype (must be integer tensor)
+    with pytest.raises(TypeError, match="idx must be an integer tensor"):
+        model.generate(torch.randn(1, 4), max_new_tokens=2)
+    with pytest.raises(TypeError, match="idx must be an integer tensor"):
+        model.generate(torch.ones((1, 4), dtype=torch.bool), max_new_tokens=2)
+
+    # Other integer types (e.g. int32) are accepted and generate tokens successfully
+    out = model.generate(valid_idx.to(torch.int32), max_new_tokens=2)
+    assert out.shape == (1, 6)
+
+
 def test_parameter_count_unchanged():
     # Fusing q/k/v only regroups weights: the count must match the per-head model.
     assert GPT(TINY).num_params() == LegacyGPT(TINY).num_params()
