@@ -124,6 +124,11 @@ def test_temperature_validation():
         model.generate(idx, max_new_tokens=2, temperature=-0.5)
     with pytest.raises(ValueError, match="temperature must be non-negative"):
         GPT._sample(torch.randn(2, TINY.vocab_size), temperature=-1.0, top_k=None)
+    for invalid_temp in ("0.8", None, [1.0], True, False):
+        with pytest.raises(TypeError, match="temperature must be a float or integer"):
+            model.generate(idx, max_new_tokens=2, temperature=invalid_temp)
+        with pytest.raises(TypeError, match="temperature must be a float or integer"):
+            GPT._sample(torch.randn(2, TINY.vocab_size), temperature=invalid_temp, top_k=None)
 
 
 def test_top_k_validation():

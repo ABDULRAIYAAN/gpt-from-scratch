@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-17: Validate temperature parameter in GPT.generate
+
+**Why.** Calling `GPT.generate` or `GPT._sample` with a non-numeric temperature (such as a string, `None`, or boolean) failed downstream with obscure runtime errors during tensor division or comparison. Following earlier input validation on `idx`, `max_new_tokens`, `top_k`, and `top_p`, validating `temperature` upfront gives clear and immediate feedback.
+
+**What changed.** Added type checking for `temperature` in `GPT.generate` and `GPT._sample`. The parameter must be a float or integer (excluding boolean types); any other type raises a `TypeError`. The existing non-negative check continues to raise `ValueError` for negative values.
+
+**Tests.** Extended `test_temperature_validation` in `tests/test_model.py` to cover string, `None`, list, and boolean inputs on both `GPT.generate` and `GPT._sample`. All tests continue to pass.
+
 ## 2026-12-16: Validate prompt tensor in GPT.generate
 
 **Why.** Calling `GPT.generate` with an invalid prompt tensor previously led to confusing PyTorch errors inside lower-level modules. Passing a Python list or 1D tensor crashed with indexing or shape unpacking errors, passing an empty sequence length caused an `IndexError` during logits slicing, and passing floating-point tensors failed deep inside `nn.Embedding`.

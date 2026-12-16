@@ -376,6 +376,8 @@ class GPT(nn.Module):
         remove unlikely tokens (top-p is measured on what top-k left, renormalised), and
         the rest are sampled.
         """
+        if not isinstance(temperature, (int, float)) or isinstance(temperature, bool):
+            raise TypeError(f"temperature must be a float or integer, got {type(temperature).__name__}")
         if temperature < 0.0:
             raise ValueError(f"temperature must be non-negative, got {temperature}")
         if top_k is not None and top_k <= 0:
@@ -419,6 +421,8 @@ class GPT(nn.Module):
             raise TypeError(f"idx must be an integer tensor, got {idx.dtype}")
         if max_new_tokens < 0:
             raise ValueError(f"max_new_tokens must be non-negative, got {max_new_tokens}")
+        if not isinstance(temperature, (int, float)) or isinstance(temperature, bool):
+            raise TypeError(f"temperature must be a float or integer, got {type(temperature).__name__}")
         if temperature < 0.0:
             raise ValueError(f"temperature must be non-negative, got {temperature}")
         if top_k is not None and top_k <= 0:
