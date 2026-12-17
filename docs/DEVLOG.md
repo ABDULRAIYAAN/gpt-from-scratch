@@ -1,5 +1,36 @@
 # Devlog
 
+## 2026-12-17: Training seeds in parallel, and finishing the weight decay question
+
+**Why.** Every sweep since the seed-to-seed check has been "two seeds side by side with one thread each", which I've been doing by hand: two `seeds.py` commands in two terminals with `OMP_NUM_THREADS=1`. The small model can't keep two cores busy on its own (one rotary cosine run took 11.5 minutes on both cores, two runs side by side on one core each took 16.5), so a pair in parallel finishes in about 16.5 minutes instead of 23. That's worth being a real option. I also still owed the weight decay split a second seed, and a try at 0.2.
+
+**What changed.** `seeds.py --jobs N` trains up to N seeds at once. Each seed is still its own `train.py` process; a small thread pool in `seeds.py` only starts them and copies their output. `--threads` sets `OMP_NUM_THREADS` and `MKL_NUM_THREADS` for each `train.py`, and with `--jobs` it defaults to the cores divided between the jobs (`threads_per_job`, at least 1). Lines go to the terminal tagged `[seed N]` behind a lock so two runs never split each other's lines, and the log files are written without the tag, the same as a run on its own. The results table keeps the order the seeds were given. If one seed fails, the others are left to finish before the error is raised, so a broken seed doesn't throw away twenty minutes of the other run, and rerunning the command skips what finished. Without `--jobs` nothing changes: the seeds run one after another and the environment isn't touched. Giving the same seed twice is now refused, since both would train into the same folder.
+
+**Tests.** Five new tests in `tests/test_seeds.py`: `threads_per_job` rounds down and never gives 0; `train_seed` sets the thread variables and tags printed lines but not the log, and leaves the environment alone by default (checked with a fake `Popen`); `--jobs 2 --threads 1` trains bit for bit the same weights as `--threads 1` one seed after the other, with tagged output, untagged logs and the table in seed order; a corrupt `resume.pt` makes seed 3 fail while seed 4 still trains to the end; and bad `--jobs`, `--threads` and repeated seeds are refused. 320 tests pass.
+
+**Seed 1 of the split.** Same two runs as on 2026-12-14 (0.01 on matrices only, and `--weight-decay 0.1 --decay-all`), on seed 1, side by side with one thread each (19.6 minutes; the test suite shared the CPU for part of it):
+
+| Weight decay | Seed 1 | Mean of both seeds | Mean, `--kv-cache` |
+|---|---|---|---|
+| 0.01 on everything (the default) | 2.236 | 2.237 | 2.176 |
+| 0.01 on matrices only | 2.250 | 2.243 | 2.184 |
+| 0.1 on everything | 2.232 | 2.232 | 2.170 |
+| 0.1 on matrices only | 2.231 | 2.228 | 2.167 |
+
+This doesn't agree with seed 1337. On seed 1, 0.1 on everything is as good as 0.1 on matrices only (within 0.003, and better on two of the three scores), even though its LayerNorm gains are squashed to 0.830 just like on seed 1337. So my explanation from the 14th, that the stronger decay only helps once LayerNorm is left alone, doesn't hold. The odd one is 0.01 on matrices only, 0.014-0.018 worse than the default on seed 1, when all it does differently is skip decaying 5,441 parameters at a tiny rate. Its weights barely differ from the default's (L2 norm 45.9, gains 1.030), so I read that as how much one run can move on its own, not as anything about weight decay. Over both seeds: the amount is what helps (0.005-0.006 from 0.01 to 0.1 on everything), and leaving biases and LayerNorm out adds 0.003-0.004 at 0.1, inside the noise.
+
+**0.2 on matrices only.** The first real use of the new option: `python seeds.py --jobs 2 --seeds 1337 1 --kv-cache --out checkpoints/rope/wd02_cosine -- --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500`. Both seeds trained in 16.6 minutes, with one thread each, which I checked in `ps`. Then `seeds.py --stride 1` on both.
+
+| Weight decay, matrices only | Seed 1337 | Seed 1 | Mean | Mean, `--stride 1` | Mean, `--kv-cache` |
+|---|---|---|---|---|---|
+| 0.01 on everything (the default) | 2.237 | 2.236 | 2.237 | 2.176 | 2.176 |
+| 0.1 | 2.225 | 2.231 | 2.228 | 2.166 | 2.167 |
+| 0.2 | 2.222 | 2.226 | 2.224 | 2.163 | 2.164 |
+
+0.2 is the best recipe so far, on both seeds and all three scores: 0.012-0.013 bits per character better than the default on average. But it's only 0.003-0.004 past 0.1 (nothing at all through the cache on seed 1337), so the gain is flattening, and that last step is well inside the noise. The matrices end at an L2 norm of 35.5 (46.2 for `checkpoints/rope.pt`), the LayerNorm gains average 1.065-1.068, and the train/val gap is 0.201 and 0.215 nats, about where it was. Logs are in `results/rope_wd02_eval.txt`, and the seed-1 split is appended to `results/rope_wd_split_eval.txt`.
+
+**Next.** 0.2 on matrices only is now 0.012 better than the main model over two seeds, which is a little more than one seed-to-seed standard deviation (about 0.01). A third seed for both the default and 0.2 (`--jobs 2` makes that one 17-minute pair plus one run) would tell me whether it's worth retraining `checkpoints/rope.pt` and rebuilding the demo.
+
 ## 2026-12-17: Validate temperature parameter in GPT.generate
 
 **Why.** Calling `GPT.generate` or `GPT._sample` with a non-numeric temperature (such as a string, `None`, or boolean) failed downstream with obscure runtime errors during tensor division or comparison. Following earlier input validation on `idx`, `max_new_tokens`, `top_k`, and `top_p`, validating `temperature` upfront gives clear and immediate feedback.

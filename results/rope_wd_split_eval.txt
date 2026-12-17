@@ -151,3 +151,170 @@ loss/token over 1 run: mean 1.5053 | std n/a (one run) | range 1.5053 - 1.5053 (
 
 bits/char over 2 runs: mean 2.173 | std 0.003 | range 2.171 - 2.175 (0.004)
 loss/token over 2 runs: mean 1.5062 | std 0.0017 | range 1.5049 - 1.5074 (0.0025)
+
+=====================================================================================================
+Seed 1, added 2026-12-17: the same two runs on the second seed, so the split rests on two seeds like
+the original comparison. Trained the same way (seeds.py --kv-cache, side by side with OMP_NUM_THREADS=1,
+19.6 minutes each because the test suite shared the CPU for part of the run), then seeds.py --stride 1
+on both final.pt files (3.1 minutes).
+
+Bits per character of the last step on the full validation split (111,540 characters), seed 1:
+
+| Weight decay | Default | --stride 1 | --kv-cache |
+|---|---|---|---|
+| 0.01 on everything (the default, results/rope_cosine_eval.txt) | 2.236 | 2.173 | 2.173 |
+| 0.01 on matrices only | 2.250 | 2.190 | 2.191 |
+| 0.1 on everything | 2.232 | 2.168 | 2.168 |
+| 0.1 on matrices only (results/rope_wd_eval.txt) | 2.231 | 2.170 | 2.171 |
+
+Mean of the two seeds (1337 and 1):
+
+| Weight decay | Default | --stride 1 | --kv-cache |
+|---|---|---|---|
+| 0.01 on everything | 2.237 | 2.176 | 2.176 |
+| 0.01 on matrices only | 2.243 | 2.183 | 2.184 |
+| 0.1 on everything | 2.232 | 2.170 | 2.170 |
+| 0.1 on matrices only | 2.228 | 2.166 | 2.167 |
+
+On seed 1 the amount of decay did all of the work: 0.1 on everything is as good as 0.1 on matrices only
+(within 0.003, and better on two of the three scores), and 0.01 on matrices only is 0.014-0.018 WORSE
+than the default, although it differs from it only in not decaying 5,441 parameters at a rate of 0.01.
+That last gap is the clearest sign of how noisy a single run is: a change that barely touches the weights
+moved the score by more than a seed-to-seed standard deviation. The seed-1337 reading ("it takes both")
+doesn't hold on seed 1. Over the two seeds, the amount is what matters (0.005-0.006 from 0.01 to 0.1 on
+everything); leaving biases and LayerNorm out adds 0.003-0.004 at 0.1, inside the noise.
+
+Weights at the last step, seed 1 (L2 norm of every 2-D matrix together; mean of every LayerNorm gain):
+  0.01 on matrices only: 45.9 | 1.030
+  0.1 on everything:     41.6 | 0.830
+The weights look like seed 1337's (46.1 | 1.027 and 41.8 | 0.829), so the squashed LayerNorm gains of the
+0.1-on-everything run didn't cost it anything on this seed.
+
+Train / val loss estimates at step 5000, seed 1:
+  0.01 on matrices only: 1.3320 / 1.5601 (gap 0.228)
+  0.1 on everything:     1.3301 / 1.5465 (gap 0.216)
+
+=== seed 1: train.py --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500 --weight-decay 0.01 --seed 1 --out checkpoints/rope/wd001_cosine/seed1 --data data/input.txt --resume
+no checkpoints/rope/wd001_cosine/seed1/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.01 on 803,072 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1406 | val loss 4.1448 | 0.1 min
+step   500 | train loss 1.7828 | val loss 1.9079 | 1.8 min | lr 9.85e-04 | grad norm 1.07
+step  1000 | train loss 1.6087 | val loss 1.7601 | 4.3 min | lr 9.27e-04 | grad norm 0.95
+step  1500 | train loss 1.5360 | val loss 1.7047 | 6.7 min | lr 8.31e-04 | grad norm 0.88
+step  2000 | train loss 1.4743 | val loss 1.6726 | 9.1 min | lr 7.06e-04 | grad norm 0.85
+step  2500 | train loss 1.4317 | val loss 1.6463 | 11.3 min | lr 5.65e-04 | grad norm 0.83
+step  3000 | train loss 1.4102 | val loss 1.6040 | 13.0 min | lr 4.22e-04 | grad norm 0.83
+step  3500 | train loss 1.3792 | val loss 1.6151 | 14.7 min | lr 2.93e-04 | grad norm 0.83
+step  4000 | train loss 1.3500 | val loss 1.5613 | 16.4 min | lr 1.89e-04 | grad norm 0.84
+step  4500 | train loss 1.3437 | val loss 1.5730 | 18.0 min | lr 1.23e-04 | grad norm 0.85
+step  5000 | train loss 1.3320 | val loss 1.5601 | 19.6 min | lr 1.00e-04 | grad norm 0.86
+
+done in 19.6 min | best val loss 1.5601 (step 5000)
+checkpoint saved to checkpoints/rope/wd001_cosine/seed1/ckpt.pt | last step saved to checkpoints/rope/wd001_cosine/seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.250 bits/char (loss 1.5596) | ckpt.pt is the same step
+
+--- sample ---
+
+And marshal, I'll do not, I'll be your house,
+And that I proyal brother's time and not sure, and he be
+Bid me but from your amons; more man's please
+you scitizens ' to love your unknown thee.
+Poison ambing deverdined before him touch'd her.
+
+JULIET:
+My service, such, good 'lord, I name to take
+Long, with his todestable pieces that your wife
+recursed gaze the field as your king,
+By him your prince, that she, therefore.
+
+DUKE VINCENTIO:
+Well, have me it.
+
+PAULINA:
+Well, Margaret perfound; when I basides
+I have seem have he hath banish him ask,
+And set the list of the earth! Where I we tell thee
+
+scoring 1 run(s) on the validation split (111,540 characters) through the key/value cache
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/wd001_cosine/seed1/final.pt` | 1 | 5000 | 1.5186 | 2.191 |
+
+bits/char over 1 run: mean 2.191 | std n/a (one run) | range 2.191 - 2.191 (0.000)
+loss/token over 1 run: mean 1.5186 | std n/a (one run) | range 1.5186 - 1.5186 (0.0000)
+
+=== seed 1: train.py --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500 --weight-decay 0.1 --decay-all --seed 1 --out checkpoints/rope/wd_all_cosine/seed1 --data data/input.txt --resume
+no checkpoints/rope/wd_all_cosine/seed1/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.1 on all 808,513 parameters, biases and LayerNorm included
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1406 | val loss 4.1448 | 0.1 min
+step   500 | train loss 1.7859 | val loss 1.9144 | 2.0 min | lr 9.85e-04 | grad norm 1.08
+step  1000 | train loss 1.6113 | val loss 1.7598 | 4.4 min | lr 9.27e-04 | grad norm 0.96
+step  1500 | train loss 1.5397 | val loss 1.7138 | 6.9 min | lr 8.31e-04 | grad norm 0.90
+step  2000 | train loss 1.4750 | val loss 1.6633 | 9.4 min | lr 7.06e-04 | grad norm 0.88
+step  2500 | train loss 1.4342 | val loss 1.6400 | 11.4 min | lr 5.65e-04 | grad norm 0.87
+step  3000 | train loss 1.4135 | val loss 1.6004 | 13.0 min | lr 4.22e-04 | grad norm 0.88
+step  3500 | train loss 1.3798 | val loss 1.5975 | 14.7 min | lr 2.93e-04 | grad norm 0.89
+step  4000 | train loss 1.3519 | val loss 1.5551 | 16.3 min | lr 1.89e-04 | grad norm 0.91
+step  4500 | train loss 1.3421 | val loss 1.5649 | 18.0 min | lr 1.23e-04 | grad norm 0.93
+step  5000 | train loss 1.3301 | val loss 1.5465 | 19.6 min | lr 1.00e-04 | grad norm 0.95
+
+done in 19.6 min | best val loss 1.5465 (step 5000)
+checkpoint saved to checkpoints/rope/wd_all_cosine/seed1/ckpt.pt | last step saved to checkpoints/rope/wd_all_cosine/seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.232 bits/char (loss 1.5473) | ckpt.pt is the same step
+
+--- sample ---
+
+And married and opprison, I'll be your house,
+And that I proyal brother's till I; with sure, and he be
+Bid me burn, to be heart;sried God away?
+So love done.
+
+AUTOLYCUS:
+Good within for thee.
+
+Sirrah:
+Uncessed me!
+
+NORTRUCHIO:
+My loving grace is not divine,
+And sudden bear'd fair--name to take
+Leave it on his vies and hath affect of rich
+Have Henry Henry's seem, by the law wonder'd,
+In lords, by came the rapt: Since, when stampe's snaftection
+Upon them educted that when-freed in the advance,
+In a rotto all lies.
+
+Third Keeper:
+Your friends for you.
+
+LADY ANNE:
+Why, some right of purpose; and 
+
+scoring 1 run(s) on the validation split (111,540 characters) through the key/value cache
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/wd_all_cosine/seed1/final.pt` | 1 | 5000 | 1.5028 | 2.168 |
+
+bits/char over 1 run: mean 2.168 | std n/a (one run) | range 2.168 - 2.168 (0.000)
+loss/token over 1 run: mean 1.5028 | std n/a (one run) | range 1.5028 - 1.5028 (0.0000)
+
+=== python seeds.py --stride 1 --ckpts checkpoints/rope/wd_all_cosine/seed1/final.pt checkpoints/rope/wd001_cosine/seed1/final.pt
+scoring 2 run(s) on the validation split (111,540 characters)
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/rope/wd_all_cosine/seed1/final.pt` | 1 | 5000 | 1.5026 | 2.168 |
+| `checkpoints/rope/wd001_cosine/seed1/final.pt` | 1 | 5000 | 1.5182 | 2.190 |
+
+bits/char over 2 runs: mean 2.179 | std 0.016 | range 2.168 - 2.190 (0.023)
+loss/token over 2 runs: mean 1.5104 | std 0.0110 | range 1.5026 - 1.5182 (0.0156)

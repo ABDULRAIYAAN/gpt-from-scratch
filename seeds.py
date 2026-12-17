@@ -23,6 +23,9 @@ Usage:
     # score each run the way cached sampling and the browser demo read text (evaluate.py --kv-cache)
     python seeds.py --kv-cache --ckpts checkpoints/rope/cosine/seed*/ckpt.pt
 
+    # train two seeds at the same time, each train.py limited to half the CPU cores
+    python seeds.py --jobs 2 --seeds 1337 1 --out checkpoints/rope/cosine -- --config small --pos-emb rope --lr-schedule cosine
+
 train.py keeps two checkpoints per run: ckpt.pt, the step whose validation loss looked best on a
 small random sample, and final.pt, the weights after the last step. --pick chooses which one is
 scored; "both" scores the two and prints how much the choice moved each run. The default is
@@ -33,6 +36,13 @@ has ckpt.pt, so that is scored instead, with a note.
 Seeds that finished training are not trained again unless --retrain is given, and a seed that
 was cut off part-way carries on from its last evaluation (train.py --resume), so an interrupted
 sweep can be restarted with the same command.
+
+--jobs N trains up to N seeds at once. On a CPU a small model can't keep every core busy, so
+two runs side by side with one thread each finish sooner than the same two runs one after the
+other with two threads each. Each train.py gets its share of the cores through OMP_NUM_THREADS
+(--threads sets it by hand), its lines are printed with a "[seed N]" tag so the two streams can
+be told apart, and its log file is written without the tag, exactly as a run on its own. If one
+seed fails, the others still finish before the error is raised.
 """
 
 import argparse
@@ -40,6 +50,8 @@ import math
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
@@ -50,6 +62,27 @@ from train import RESUME_FILE
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # train.py arguments this script sets itself, so they must not be passed after "--"
 RESERVED = ("--seed", "--out", "--data", "--resume", "--stop-at")
+
+# With --jobs, several threads print train.py output at once; one line at a time keeps lines whole.
+_print_lock = threading.Lock()
+
+
+def say(text: str, end: str = "\n") -> None:
+    """print() that never interleaves with another seed's line."""
+    with _print_lock:
+        print(text, end=end, flush=True)
+
+
+def available_cpus() -> int:
+    """CPU cores this process may run on (fewer than os.cpu_count() inside a limited container)."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def threads_per_job(jobs: int, cpus: int) -> int:
+    """Split the cores evenly between jobs running at once, at least one thread each."""
+    return max(1, cpus // jobs)
 
 
 def spread(values: list[float]) -> dict:
@@ -65,10 +98,14 @@ def spread(values: list[float]) -> dict:
     return {"n": n, "mean": mean, "std": std, "min": min(values), "max": max(values)}
 
 
-def train_seed(seed: int, out_dir: str, train_args: list[str], data: str, retrain: bool = False) -> str:
+def train_seed(seed: int, out_dir: str, train_args: list[str], data: str, retrain: bool = False,
+               threads: int | None = None, tag: bool = False) -> str:
     """Run train.py with this seed into out_dir and return the checkpoint path.
 
     train.py's output is printed as it arrives and also saved to out_dir/train_log.txt.
+    threads, if given, caps the threads PyTorch uses in that train.py (OMP_NUM_THREADS and
+    MKL_NUM_THREADS); None leaves the environment as it is. tag=True starts every printed line
+    with "[seed N] ", for when several seeds print at once; the log file never gets the tag.
 
     A run is finished when final.pt exists. train.py writes ckpt.pt at the very first
     evaluation, so ckpt.pt alone doesn't mean the run is done: if resume.pt is there too, the run
@@ -80,7 +117,7 @@ def train_seed(seed: int, out_dir: str, train_args: list[str], data: str, retrai
     finished = os.path.exists(os.path.join(out_dir, "final.pt")) or (
         os.path.exists(ckpt) and not os.path.exists(resume))
     if finished and not retrain:
-        print(f"seed {seed}: {ckpt} already exists, not training it again")
+        say(f"seed {seed}: {ckpt} already exists, not training it again")
         return ckpt
     resuming = os.path.exists(resume) and not retrain
     os.makedirs(out_dir, exist_ok=True)
@@ -88,15 +125,43 @@ def train_seed(seed: int, out_dir: str, train_args: list[str], data: str, retrai
            "--seed", str(seed), "--out", out_dir, "--data", data]
     if not retrain:
         cmd.append("--resume")  # carries on from resume.pt if a run was cut off, else starts at step 0
-    print(f"seed {seed}: {'resuming the interrupted run: ' if resuming else ''}{' '.join(cmd[2:])}")
+    env = None  # None: train.py inherits this process's environment unchanged
+    if threads is not None:
+        env = {**os.environ, "OMP_NUM_THREADS": str(threads), "MKL_NUM_THREADS": str(threads)}
+    prefix = f"[seed {seed}] " if tag else ""
+    say(f"seed {seed}: {'resuming the interrupted run: ' if resuming else ''}{' '.join(cmd[2:])}")
     with open(os.path.join(out_dir, "train_log.txt"), "a" if resuming else "w", encoding="utf-8") as log:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
         for line in proc.stdout:
-            print(line, end="")
+            say(prefix + line, end="")
             log.write(line)
         if proc.wait() != 0:
             raise RuntimeError(f"train.py failed for seed {seed} (exit code {proc.returncode})")
     return ckpt
+
+
+def train_seeds(seeds: list[int], out: str, train_args: list[str], data: str, retrain: bool = False,
+                jobs: int = 1, threads: int | None = None) -> list[str]:
+    """Train every seed into out/seed<N>/, up to `jobs` at a time, and return their checkpoint paths.
+
+    The paths come back in the order the seeds were given, whichever run finishes first. With
+    jobs=1 the seeds run one after the other, exactly as before --jobs existed. With more, each
+    train.py runs in its own process (a thread here only copies its output), so the runs really
+    are in parallel. Every run is waited for before a failure is raised, so a seed that breaks
+    doesn't kill a sweep that has been going for twenty minutes; the finished seeds are skipped
+    when the same command is run again.
+    """
+    dirs = [os.path.join(out, f"seed{s}") for s in seeds]
+    if jobs == 1:
+        return [train_seed(s, d, train_args, data, retrain, threads) for s, d in zip(seeds, dirs)]
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(train_seed, s, d, train_args, data, retrain, threads, True)
+                   for s, d in zip(seeds, dirs)]
+    # leaving the "with" block waited for every run
+    errors = [f.exception() for f in futures if f.exception() is not None]
+    if errors:
+        raise RuntimeError("; ".join(str(e) for e in errors))
+    return [f.result() for f in futures]
 
 
 def score(paths: list[str], val_text: str, device: str, stride: int | None = None,
@@ -202,7 +267,18 @@ def main():
     p.add_argument("--kv-cache", action="store_true",
                    help="score one token at a time through the key/value cache, the way sample.py --kv-cache "
                         "and the browser demo read text (evaluate.py --kv-cache); slow, a few minutes a run")
+    p.add_argument("--jobs", type=int, default=1,
+                   help="train up to this many seeds at once, each in its own train.py (default 1, one after another)")
+    p.add_argument("--threads", type=int, default=None,
+                   help="threads per train.py (OMP_NUM_THREADS); default with --jobs: the CPU cores divided "
+                        "between the jobs, without: whatever the environment says")
     args = p.parse_args(own_args)
+    if args.jobs < 1:
+        p.error("--jobs must be at least 1")
+    if args.threads is not None and args.threads < 1:
+        p.error("--threads must be at least 1")
+    if args.seeds and len(set(args.seeds)) != len(args.seeds):
+        p.error("give each seed once: the same seed trains into the same folder")
     if args.kv_cache and args.stride is not None:
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with --stride")
 
@@ -212,8 +288,14 @@ def main():
         if a.split("=")[0] in RESERVED:
             p.error(f"{a.split('=')[0]} is set by seeds.py; pass it before the '--' instead")
 
-    paths = [train_seed(s, os.path.join(args.out, f"seed{s}"), train_args, args.data, args.retrain)
-             for s in (args.seeds or [])]
+    seeds = args.seeds or []
+    jobs = min(args.jobs, max(1, len(seeds)))  # no point in more jobs than seeds
+    threads = args.threads
+    if threads is None and jobs > 1:
+        threads = threads_per_job(jobs, available_cpus())
+    if jobs > 1:
+        print(f"training {len(seeds)} seeds, {jobs} at a time, {threads} thread{'s' if threads > 1 else ''} each")
+    paths = train_seeds(seeds, args.out, train_args, args.data, args.retrain, jobs, threads)
     paths += args.ckpts
 
     if args.pick == "final":

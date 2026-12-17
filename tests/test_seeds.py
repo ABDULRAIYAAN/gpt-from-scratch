@@ -6,7 +6,8 @@ import sys
 import pytest
 import torch
 
-from seeds import compare, final_path, report, spread
+import seeds
+from seeds import compare, final_path, report, spread, threads_per_job, train_seed
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CKPT = os.path.join(ROOT, "checkpoints", "ckpt.pt")
@@ -204,3 +205,83 @@ def test_seeds_can_score_through_the_key_value_cache(tmp_path):
     refused = run(["--ckpts", str(out / "seed3" / "ckpt.pt"), "--data", str(data), "--kv-cache",
                    "--stride", "4"], tmp_path)
     assert refused.returncode != 0 and "can't be combined with --stride" in refused.stderr
+
+
+def test_threads_per_job_splits_the_cores_and_never_gives_zero():
+    assert threads_per_job(2, 2) == 1
+    assert threads_per_job(2, 8) == 4
+    assert threads_per_job(3, 8) == 2   # rounds down, so the jobs never ask for more cores than there are
+    assert threads_per_job(4, 2) == 1   # more jobs than cores still gets one thread each
+
+
+class FakeTrain:
+    """Stands in for subprocess.Popen: records the environment and prints two lines."""
+    envs = []
+
+    def __init__(self, cmd, stdout, stderr, text, env):
+        FakeTrain.envs.append(env)
+        self.stdout = iter(["step 0 | loss 4.17\n", "done\n"])
+        self.returncode = 0
+
+    def wait(self):
+        return 0
+
+
+def test_train_seed_sets_threads_and_tags_lines_but_not_the_log(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(seeds.subprocess, "Popen", FakeTrain)
+    FakeTrain.envs = []
+    train_seed(5, str(tmp_path / "a"), [], "x.txt", threads=1, tag=True)
+    train_seed(6, str(tmp_path / "b"), [], "x.txt")  # the default: nothing changed
+    tagged_env, plain_env = FakeTrain.envs
+    assert tagged_env["OMP_NUM_THREADS"] == "1" and tagged_env["MKL_NUM_THREADS"] == "1"
+    assert plain_env is None  # inherits the environment exactly as before --jobs existed
+    out = capsys.readouterr().out
+    assert "[seed 5] step 0 | loss 4.17\n[seed 5] done\n" in out
+    assert "\nstep 0 | loss 4.17\ndone\n" in out  # seed 6, untagged
+    assert (tmp_path / "a" / "train_log.txt").read_text(encoding="utf-8") == "step 0 | loss 4.17\ndone\n"
+
+
+def test_seeds_in_parallel_train_exactly_the_same_models(tmp_path):
+    # --jobs only changes when each run happens, not what it trains: with the same thread count,
+    # two seeds side by side give bit for bit the weights they get one after the other.
+    data = tiny_text(tmp_path)
+    one = run(["--seeds", "3", "4", "--threads", "1", "--out", str(tmp_path / "one"), "--data", str(data),
+               "--device", "cpu", "--", *TINY_TRAIN], tmp_path)
+    two = run(["--seeds", "3", "4", "--jobs", "2", "--threads", "1", "--out", str(tmp_path / "two"),
+               "--data", str(data), "--device", "cpu", "--", *TINY_TRAIN], tmp_path)
+    assert one.returncode == 0, one.stderr
+    assert two.returncode == 0, two.stderr
+    assert "training 2 seeds, 2 at a time, 1 thread each" in two.stdout
+    for seed in (3, 4):
+        assert f"[seed {seed}] done in" in two.stdout
+        a, b = (torch.load(tmp_path / d / f"seed{seed}" / "final.pt", map_location="cpu", weights_only=False)
+                for d in ("one", "two"))
+        assert all(torch.equal(a["model"][k], b["model"][k]) for k in a["model"])
+        log = (tmp_path / "two" / f"seed{seed}" / "train_log.txt").read_text(encoding="utf-8")
+        assert "done in" in log and "[seed" not in log
+    # the summary lists the seeds in the order they were given, whichever finished first
+    rows = [line for line in two.stdout.splitlines() if line.startswith("| `")]
+    assert "seed3" in rows[0] and "seed4" in rows[1]
+
+
+def test_a_failed_seed_lets_the_others_finish(tmp_path):
+    # A broken resume file makes seed 3 fail; seed 4, running beside it, still trains to the end.
+    data = tiny_text(tmp_path)
+    out = tmp_path / "sweep"
+    (out / "seed3").mkdir(parents=True)
+    (out / "seed3" / "resume.pt").write_bytes(b"not a checkpoint")
+    result = run(["--seeds", "3", "4", "--jobs", "2", "--threads", "1", "--out", str(out), "--data", str(data),
+                  "--device", "cpu", "--", *TINY_TRAIN], tmp_path)
+    assert result.returncode != 0
+    assert "train.py failed for seed 3" in result.stderr
+    assert (out / "seed4" / "final.pt").exists()
+
+
+def test_seeds_refuses_bad_jobs_threads_and_repeated_seeds(tmp_path):
+    for bad, message in ((["--jobs", "0"], "--jobs must be at least 1"),
+                         (["--threads", "0"], "--threads must be at least 1"),
+                         (["--seeds", "1", "1"], "give each seed once")):
+        args = bad if "--seeds" in bad else ["--seeds", "1", *bad]
+        result = run(args, tmp_path)
+        assert result.returncode != 0
+        assert message in result.stderr
