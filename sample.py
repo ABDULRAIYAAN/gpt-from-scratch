@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import os
 
 import torch
 
@@ -19,7 +20,23 @@ from model import GPT, GPTConfig, check_top_p
 from tokenizer import load_tokenizer
 
 
-def main():
+def validate_args(args):
+    check_top_p(args.top_p)
+    if args.temperature < 0:
+        raise ValueError(f"temperature must be non-negative, got {args.temperature}")
+    if args.tokens < 0:
+        raise ValueError(f"tokens must be non-negative, got {args.tokens}")
+    if args.num_samples < 1:
+        raise ValueError(f"num_samples must be at least 1, got {args.num_samples}")
+    if args.top_k is not None and args.top_k < 1:
+        raise ValueError(f"top_k must be at least 1, got {args.top_k}")
+    if args.seed is not None and args.seed < 0:
+        raise ValueError(f"seed must be non-negative, got {args.seed}")
+    if not os.path.isfile(args.ckpt):
+        raise ValueError(f"checkpoint not found: {args.ckpt}")
+
+
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description="Sample from a trained GPT.")
     p.add_argument("--ckpt", default="checkpoints/rope.pt")
     p.add_argument("--prompt", default="\n")
@@ -35,14 +52,17 @@ def main():
                         "it one token along and a learned-position model drops back to the newest half")
     p.add_argument("--device", default="auto")
     p.add_argument("--seed", type=int, default=None)
-    args = p.parse_args()
+    args = p.parse_args(argv)
 
     try:
-        check_top_p(args.top_p)
-        if args.temperature < 0:
-            raise ValueError(f"temperature must be non-negative, got {args.temperature}")
+        validate_args(args)
     except ValueError as e:
         p.error(str(e))
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
     if args.seed is not None:
         torch.manual_seed(args.seed)
     device = pick_device(args.device)

@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-18: Validating sample script arguments and adding test coverage
+
+sample.py had basic checks for top_p and negative temperature, but other parameters went unchecked. Negative token counts, zero or negative sample counts, non-positive top_k, negative seeds, and missing checkpoint files would either crash with Python tracebacks or produce confusing behaviour during execution.
+
+I extracted argument validation into a validate_args helper and hooked it into parse_args and main. It now checks that tokens is non-negative, num_samples is at least 1, top_k is at least 1 when provided, seed is non-negative when provided, and that the checkpoint path points to an existing file. Invalid arguments raise clear errors through the argument parser with standard exit codes.
+
+I also added tests/test_sample.py to cover sample.py. The tests verify argument parsing defaults and custom options, check all validation error conditions both directly and via CLI parsing, and test end-to-end sampling including multiple samples, seed reproducibility, greedy sampling consistency with and without the KV cache, and sampling with the learned-position checkpoint.
+
 ## 2026-12-17: Training seeds in parallel, and finishing the weight decay question
 
 **Why.** Every sweep since the seed-to-seed check has been "two seeds side by side with one thread each", which I've been doing by hand: two `seeds.py` commands in two terminals with `OMP_NUM_THREADS=1`. The small model can't keep two cores busy on its own (one rotary cosine run took 11.5 minutes on both cores, two runs side by side on one core each took 16.5), so a pair in parallel finishes in about 16.5 minutes instead of 23. That's worth being a real option. I also still owed the weight decay split a second seed, and a try at 0.2.
