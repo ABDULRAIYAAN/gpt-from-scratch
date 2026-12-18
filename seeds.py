@@ -26,6 +26,9 @@ Usage:
     # train two seeds at the same time, each train.py limited to half the CPU cores
     python seeds.py --jobs 2 --seeds 1337 1 --out checkpoints/rope/cosine -- --config small --pos-emb rope --lr-schedule cosine
 
+    # compare a recipe with another one seed by seed (runs and baseline paired by their saved seed)
+    python seeds.py --ckpts checkpoints/rope/wd02_cosine/seed*/ckpt.pt --baseline checkpoints/rope/cosine/seed*/ckpt.pt
+
 train.py keeps two checkpoints per run: ckpt.pt, the step whose validation loss looked best on a
 small random sample, and final.pt, the weights after the last step. --pick chooses which one is
 scored; "both" scores the two and prints how much the choice moved each run. The default is
@@ -248,6 +251,66 @@ def compare(best: list[dict], final: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def against(baseline: list[dict], runs: list[dict]) -> str:
+    """Markdown table pairing each run with the baseline run of the same seed, then the paired difference.
+
+    Two recipes that build the same model and are trained with the same seed start from the same
+    weights and see the same batches and dropout masks in the same order, so part of what makes
+    one seed land higher than another can be shared by the pair. The question "is the new recipe
+    better?" is then answered directly by the difference within each pair: its mean, its spread,
+    its standard error (std / sqrt(n), how far the mean would likely move with other seeds) and
+    how many seeds it was better on. The baseline's own seed-to-seed std is printed next to it for
+    scale; pairing helps most when that is large compared with the spread of the differences.
+
+    Runs are matched by the seed saved in their checkpoint. A seed found on only one side is
+    named and left out. A negative difference means the runs score fewer bits per character
+    than the baseline.
+    """
+    def by_seed(side: list[dict], name: str) -> dict:
+        found = {}
+        for r in side:
+            if r["seed"] is None:
+                raise ValueError(f"{r['path']} stores no seed (trained before seeds.py), so it can't be paired")
+            if r["seed"] in found:
+                raise ValueError(f"seed {r['seed']} is in the {name} twice")
+            found[r["seed"]] = r
+        return found
+
+    base, new = by_seed(baseline, "baseline"), by_seed(runs, "runs")
+    seeds = [s for s in new if s in base]  # in the order the runs were given
+    if not seeds:
+        raise ValueError(f"no seed is in both: runs have {sorted(new)}, the baseline has {sorted(base)}")
+
+    lines = ["| Seed | Baseline | Bits/char (baseline) | Run | Bits/char (run) | Run - baseline |",
+             "|---|---|---|---|---|---|"]
+    diffs = []
+    for s in seeds:
+        b, r = base[s], new[s]
+        d = r["bits_per_char"] - b["bits_per_char"]
+        diffs.append(d)
+        lines.append(f"| {s} | `{os.path.dirname(b['path']) or '.'}` | {b['bits_per_char']:.3f} | "
+                     f"`{os.path.dirname(r['path']) or '.'}` | {r['bits_per_char']:.3f} | {d:+.3f} |")
+
+    d = spread(diffs)
+    lower = sum(x < 0 for x in diffs)
+    higher = sum(x > 0 for x in diffs)
+    if d["std"] is None:
+        detail = "std n/a (one pair)"
+    else:
+        # standard error of the mean difference: how far the mean would move with other seeds
+        detail = f"std {d['std']:.3f} | standard error {d['std'] / math.sqrt(d['n']):.3f}"
+    lines += ["", f"run - baseline over {d['n']} seed{'s' if d['n'] > 1 else ''}: mean {d['mean']:+.3f} | {detail} | "
+                  f"run lower in {lower}, higher in {higher}, equal in {d['n'] - lower - higher}"]
+    base_spread = spread([base[s]["bits_per_char"] for s in seeds])
+    if base_spread["std"] is not None:
+        lines.append(f"for scale, the baseline's own seed-to-seed std over these seeds is {base_spread['std']:.3f}")
+    left_out = [s for s in new if s not in base] + [s for s in base if s not in new]
+    if left_out:
+        lines.append(f"left out, no partner on the other side: seed{'s' if len(left_out) > 1 else ''} "
+                     f"{', '.join(str(s) for s in left_out)}")
+    return "\n".join(lines)
+
+
 def main():
     argv = sys.argv[1:]
     # Everything after a bare "--" is passed through to train.py untouched.
@@ -272,6 +335,9 @@ def main():
     p.add_argument("--threads", type=int, default=None,
                    help="threads per train.py (OMP_NUM_THREADS); default with --jobs: the CPU cores divided "
                         "between the jobs, without: whatever the environment says")
+    p.add_argument("--baseline", nargs="+", default=[],
+                   help="checkpoints of another recipe to compare against, seed by seed; scored the same way "
+                        "as the runs, then paired with them by the seed each checkpoint saved")
     args = p.parse_args(own_args)
     if args.jobs < 1:
         p.error("--jobs must be at least 1")
@@ -281,6 +347,8 @@ def main():
         p.error("give each seed once: the same seed trains into the same folder")
     if args.kv_cache and args.stride is not None:
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with --stride")
+    if args.baseline and args.pick == "both":
+        p.error("--baseline pairs one score per run; use --pick final or --pick best")
 
     if not args.seeds and not args.ckpts:
         p.error("give --seeds to train, --ckpts to summarise, or both")
@@ -306,10 +374,17 @@ def main():
     device = pick_device(args.device)
     how = " through the key/value cache" if args.kv_cache else ""
     print(f"\nscoring {len(paths)} run(s) on the validation split ({len(val_text):,} characters){how}\n")
-    if args.pick == "best":
-        print(report(score(paths, val_text, device, args.stride, args.kv_cache)))
-    elif args.pick == "final":
-        print(report(score(finals, val_text, device, args.stride, args.kv_cache)))
+    if args.pick in ("best", "final"):
+        runs = score(paths if args.pick == "best" else finals, val_text, device, args.stride, args.kv_cache)
+        print(report(runs))
+        if args.baseline:
+            # the baseline is scored exactly like the runs: same step choice, stride and cache
+            base_paths = args.baseline if args.pick == "best" else [final_or_ckpt(b) for b in args.baseline]
+            base = score(base_paths, val_text, device, args.stride, args.kv_cache)
+            print("\nBaseline:\n")
+            print(report(base))
+            print("\nRuns against the baseline, seed by seed:\n")
+            print(against(base, runs))
     else:
         best = score(paths, val_text, device, args.stride, args.kv_cache)
         final = score(finals, val_text, device, args.stride, args.kv_cache)

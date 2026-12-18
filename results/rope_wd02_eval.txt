@@ -139,3 +139,162 @@ scoring 2 run(s) on the validation split (111,540 characters)
 
 bits/char over 2 runs: mean 2.163 | std 0.001 | range 2.162 - 2.164 (0.002)
 loss/token over 2 runs: mean 1.4995 | std 0.0009 | range 1.4988 - 1.5001 (0.0013)
+
+
+=== Seed 2 (2026-12-18): a third seed for both the default and 0.2 on matrices only
+2-core CPU, torch 2.16.0+cu132. The two runs trained side by side with one thread each (16.6 and 17.0 minutes):
+  python seeds.py --seeds 2 --threads 1 --out checkpoints/rope/cosine -- --config small --pos-emb rope --lr-schedule cosine --max-iters 5000 --eval-interval 500
+  python seeds.py --seeds 2 --threads 1 --out checkpoints/rope/wd02_cosine -- --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500
+Both started from the same weights (step 0: train 4.2028 / val 4.2004 in both logs). Scored with the new seeds.py --baseline:
+  python seeds.py --kv-cache --ckpts checkpoints/rope/wd02_cosine/seed2/ckpt.pt --baseline checkpoints/rope/cosine/seed2/ckpt.pt   (4.1 minutes)
+  python seeds.py --stride 1 --ckpts checkpoints/rope/wd02_cosine/seed2/ckpt.pt --baseline checkpoints/rope/cosine/seed2/ckpt.pt   (3.2 minutes)
+(Scoring both through the cache in two processes at once, each with two threads on the two cores, ran over 17 minutes
+without finishing, so I stopped it and scored them one after the other in one process.)
+
+| Seed 2 | Default | --stride 1 | --kv-cache |
+|---|---|---|---|
+| 0.01 on everything (the default) | 2.234 | 2.174 | 2.175 |
+| 0.2 on matrices only | 2.219 | 2.160 | 2.160 |
+
+Weights at the last step (L2 norm of every 2-D matrix together; mean of every LayerNorm gain):
+  0.01 on everything, seed 2: 46.4 | 1.003
+  0.2 on matrices only, seed 2: 35.6 | 1.064
+Train / val loss estimates at step 5000: default 1.3428 / 1.5553 (gap 0.213), 0.2: 1.3348 / 1.5455 (gap 0.211)
+
+All three seeds, paired by seed with seeds.against (seeds 1337 and 1 use the 3-decimal scores in the tables above,
+so a difference can be off by 0.001 from the unrounded one):
+
+Default score:
+
+| Seed | Baseline | Bits/char (baseline) | Run | Bits/char (run) | Run - baseline |
+|---|---|---|---|---|---|
+| 1337 | `checkpoints/rope/cosine/seed1337` | 2.237 | `checkpoints/rope/wd02_cosine/seed1337` | 2.222 | -0.015 |
+| 1 | `checkpoints/rope/cosine/seed1` | 2.236 | `checkpoints/rope/wd02_cosine/seed1` | 2.226 | -0.010 |
+| 2 | `checkpoints/rope/cosine/seed2` | 2.234 | `checkpoints/rope/wd02_cosine/seed2` | 2.219 | -0.015 |
+
+run - baseline over 3 seeds: mean -0.013 | std 0.003 | standard error 0.002 | run lower in 3, higher in 0, equal in 0
+for scale, the baseline's own seed-to-seed std over these seeds is 0.002
+
+--stride 1:
+
+| Seed | Baseline | Bits/char (baseline) | Run | Bits/char (run) | Run - baseline |
+|---|---|---|---|---|---|
+| 1337 | `checkpoints/rope/cosine/seed1337` | 2.178 | `checkpoints/rope/wd02_cosine/seed1337` | 2.162 | -0.016 |
+| 1 | `checkpoints/rope/cosine/seed1` | 2.173 | `checkpoints/rope/wd02_cosine/seed1` | 2.164 | -0.009 |
+| 2 | `checkpoints/rope/cosine/seed2` | 2.174 | `checkpoints/rope/wd02_cosine/seed2` | 2.160 | -0.014 |
+
+run - baseline over 3 seeds: mean -0.013 | std 0.004 | standard error 0.002 | run lower in 3, higher in 0, equal in 0
+for scale, the baseline's own seed-to-seed std over these seeds is 0.003
+
+--kv-cache:
+
+| Seed | Baseline | Bits/char (baseline) | Run | Bits/char (run) | Run - baseline |
+|---|---|---|---|---|---|
+| 1337 | `checkpoints/rope/cosine/seed1337` | 2.179 | `checkpoints/rope/wd02_cosine/seed1337` | 2.163 | -0.016 |
+| 1 | `checkpoints/rope/cosine/seed1` | 2.173 | `checkpoints/rope/wd02_cosine/seed1` | 2.165 | -0.008 |
+| 2 | `checkpoints/rope/cosine/seed2` | 2.175 | `checkpoints/rope/wd02_cosine/seed2` | 2.160 | -0.015 |
+
+run - baseline over 3 seeds: mean -0.013 | std 0.004 | standard error 0.003 | run lower in 3, higher in 0, equal in 0
+for scale, the baseline's own seed-to-seed std over these seeds is 0.003
+
+0.2 on matrices only is better than the default on all 3 seeds and all three scores, by 0.008-0.016 bits per character,
+0.013 on average, 5-8 standard errors from zero. The default recipe's own seed-to-seed std over these three seeds is
+only 0.002-0.003 (much smaller than the 0.009-0.010 measured on the learned-position recipe), so the gain is several
+times the noise. Decision: 0.2 on matrices only earns a new main checkpoint.
+
+--- training log, seed 2, default (checkpoints/rope/cosine/seed2/train_log.txt)
+no checkpoints/rope/cosine/seed2/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.2028 | val loss 4.2004 | 0.1 min
+step   500 | train loss 1.7990 | val loss 1.9161 | 1.7 min | lr 9.85e-04 | grad norm 1.06
+step  1000 | train loss 1.6111 | val loss 1.7850 | 3.6 min | lr 9.27e-04 | grad norm 0.95
+step  1500 | train loss 1.5380 | val loss 1.7128 | 5.1 min | lr 8.31e-04 | grad norm 0.88
+step  2000 | train loss 1.4700 | val loss 1.6472 | 6.7 min | lr 7.06e-04 | grad norm 0.84
+step  2500 | train loss 1.4365 | val loss 1.6285 | 8.3 min | lr 5.65e-04 | grad norm 0.82
+step  3000 | train loss 1.3978 | val loss 1.6035 | 10.0 min | lr 4.22e-04 | grad norm 0.81
+step  3500 | train loss 1.3771 | val loss 1.5690 | 11.6 min | lr 2.93e-04 | grad norm 0.82
+step  4000 | train loss 1.3550 | val loss 1.5526 | 13.2 min | lr 1.89e-04 | grad norm 0.83
+step  4500 | train loss 1.3290 | val loss 1.5485 | 15.0 min | lr 1.23e-04 | grad norm 0.84
+step  5000 | train loss 1.3428 | val loss 1.5553 | 16.6 min | lr 1.00e-04 | grad norm 0.85
+
+done in 16.6 min | best val loss 1.5485 (step 4500)
+checkpoint saved to checkpoints/rope/cosine/seed2/ckpt.pt | last step saved to checkpoints/rope/cosine/seed2/final.pt
+full validation split (111,540 chars): last step 5000 2.234 bits/char (loss 1.5485) | picked step 4500 2.236 bits/char (loss 1.5502) | last - picked -0.002
+
+--- sample ---
+
+The bad by of me; as every head stay?
+I would let a guilty grief, tell the sign of hand,
+One that, she is a poor your eyeties auth,
+That York take Bolingbroke whom show not to-morrow.
+
+BRUTUS:
+Lady, I more had
+regue from earth a scatter. Thou that grief and
+talk the closed sham at thy quireh;
+It is a gentleman, and this it else bids,
+Which meetings far night dischore?
+I'keep wishal beyond, or quick lies ground,
+Or safe the father's violent look up-were or convent,
+No live they cannot bend them, our coldar
+Because it shall I them take the violent,
+or pastimon'd spend-stay's hand, well:
+Well, g
+
+--- training log, seed 2, 0.2 on matrices only (checkpoints/rope/wd02_cosine/seed2/train_log.txt)
+no checkpoints/rope/wd02_cosine/seed2/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.2 on 803,072 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.2028 | val loss 4.2004 | 0.1 min
+step   500 | train loss 1.7992 | val loss 1.9077 | 1.8 min | lr 9.85e-04 | grad norm 1.08
+step  1000 | train loss 1.6180 | val loss 1.7946 | 3.6 min | lr 9.27e-04 | grad norm 0.99
+step  1500 | train loss 1.5454 | val loss 1.7070 | 5.3 min | lr 8.31e-04 | grad norm 0.95
+step  2000 | train loss 1.4771 | val loss 1.6612 | 6.9 min | lr 7.06e-04 | grad norm 0.93
+step  2500 | train loss 1.4414 | val loss 1.6300 | 8.6 min | lr 5.65e-04 | grad norm 0.94
+step  3000 | train loss 1.4016 | val loss 1.6172 | 10.1 min | lr 4.22e-04 | grad norm 0.95
+step  3500 | train loss 1.3781 | val loss 1.5756 | 11.8 min | lr 2.93e-04 | grad norm 0.98
+step  4000 | train loss 1.3537 | val loss 1.5525 | 13.5 min | lr 1.89e-04 | grad norm 1.01
+step  4500 | train loss 1.3239 | val loss 1.5443 | 15.3 min | lr 1.23e-04 | grad norm 1.03
+step  5000 | train loss 1.3348 | val loss 1.5455 | 17.0 min | lr 1.00e-04 | grad norm 1.06
+
+done in 17.0 min | best val loss 1.5443 (step 4500)
+checkpoint saved to checkpoints/rope/wd02_cosine/seed2/ckpt.pt | last step saved to checkpoints/rope/wd02_cosine/seed2/final.pt
+full validation split (111,540 chars): last step 5000 2.219 bits/char (loss 1.5384) | picked step 4500 2.231 bits/char (loss 1.5462) | last - picked -0.011
+
+--- sample ---
+
+They are find of his eye, when this name were less
+paunt-loves are excelia.
+
+MENENIUS:
+I would not speak peace, know their daughter of me.
+
+NORFOLK:
+I did come as welcome: so thou hear me do away.
+
+QUEEN ELIZABETH:
+No, I, and nature will dischoer our treason:
+If the cloThes?
+
+Nurse:
+
+MENENIUS:
+Not cause out on your stillinger,
+You, amen, home, if Befar no more achoriety.
+If he shall by deep it.
+
+ROMEO:
+Yes, my lord,
+I have let me sovereign love untair
+Joriol, one grow my steeling father.'
+
+MERCUTIO:
+What o dost would drie I thereto that,
+Is no bousely strength shows and heart:
+Why, Warwick ag

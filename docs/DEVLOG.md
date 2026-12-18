@@ -1,5 +1,26 @@
 # Devlog
 
+## 2026-12-18: A third seed for weight decay 0.2, and comparing recipes seed by seed
+
+**Why.** The open question on the roadmap was whether `--weight-decay 0.2` (matrices only) earns a new main checkpoint. Over two seeds it was 0.012 bits per character better than the default, which is about one seed-to-seed standard deviation of the learned model, so not enough on its own to retrain `checkpoints/rope.pt` and rebuild the demo. I wanted a third seed, and a proper way to read it: the two recipes share the seed, so the natural number is the difference within each seed, not two means side by side.
+
+**What changed.** New `seeds.py --baseline CKPT ...`. It scores a second recipe's checkpoints exactly like the runs (same step choice, `--stride` or `--kv-cache`), pairs each run with the baseline run that saved the same seed, and prints a table of the per-seed differences with their mean, standard deviation, standard error and how many seeds got better or worse. It also prints the baseline's own seed-to-seed std for scale. Pairing is by the seed stored in each checkpoint, so the order of the paths doesn't matter; a seed with no partner is named and left out, and checkpoints with no saved seed or a seed given twice are refused. `--pick both` is refused with it, since it needs one score per run. The pairing lives in a new `against()` function next to `compare()`.
+
+**Tests.** Three new tests in `tests/test_seeds.py`: `against` pairs runs given in a different order from the baseline, gets the mean, std and standard error right (checked against the `statistics` module), takes the baseline's spread over the paired seeds only, and names unpaired seeds; a single pair prints no std, and the three error cases raise; and end to end, two tiny recipes (default and `--weight-decay 0.2`) on seeds 5 and 6 start from the same step-0 losses, `--baseline` scores the baseline at its last step like the runs, and a recipe against itself gives exactly +0.000 on every seed. 338 tests pass.
+
+**The runs.** Seed 2 for both the default rotary cosine recipe and 0.2 on matrices only, side by side with one thread each (16.6 and 17.0 minutes). Both logs start from the same step-0 losses (4.2028 / 4.2004). My first try at scoring them through the cache, in the same two processes, crawled: each scoring process used two threads on the two cores, and after 17 minutes neither had finished, so I stopped them and scored the pair with `seeds.py --kv-cache --ckpts ... --baseline ...` in one process (4.1 minutes), then `--stride 1` (3.2 minutes).
+
+| Seed | Default | 0.2 on matrices only | Difference | Through the cache: default | 0.2 | Difference |
+|---|---|---|---|---|---|---|
+| 1337 | 2.237 | 2.222 | -0.015 | 2.179 | 2.163 | -0.016 |
+| 1 | 2.236 | 2.226 | -0.010 | 2.173 | 2.165 | -0.008 |
+| 2 | 2.234 | 2.219 | -0.015 | 2.175 | 2.160 | -0.015 |
+| Mean | 2.236 | 2.222 | -0.013 | 2.176 | 2.163 | -0.013 |
+
+0.2 is better on all three seeds and all three scores, by 0.013 bits per character on average with a standard error of 0.002-0.003, so it's 5-8 standard errors from zero. The other thing three seeds showed: the default rotary cosine recipe's own seed-to-seed std is only 0.002-0.003 bits per character (2.237, 2.236, 2.234), far tighter than the 0.009-0.010 I measured on the learned-position model, which I'd been using as the yardstick. Against that, a 0.013 gain is clearly real. Pairing didn't shrink the noise here (the spread of the differences, 0.003-0.004, is about the same as the baseline's), because these runs already land so close together. The seed-2 model's weights look like the other two 0.2 runs: L2 norm 35.6 against 46.4 for the default, LayerNorm gains averaging 1.064. Everything is appended to `results/rope_wd02_eval.txt`.
+
+**Decision and next.** 0.2 on matrices only earns the main checkpoint. Next is retraining `checkpoints/rope.pt` (seed 1337) with `--weight-decay 0.2`, rebuilding `docs/index.html` from it, and updating the numbers and tests that point at the current checkpoint.
+
 ## 2026-12-18: Validating sample script arguments and adding test coverage
 
 sample.py had basic checks for top_p and negative temperature, but other parameters went unchecked. Negative token counts, zero or negative sample counts, non-positive top_k, negative seeds, and missing checkpoint files would either crash with Python tracebacks or produce confusing behaviour during execution.

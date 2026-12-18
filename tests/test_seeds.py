@@ -7,7 +7,7 @@ import pytest
 import torch
 
 import seeds
-from seeds import compare, final_path, report, spread, threads_per_job, train_seed
+from seeds import against, compare, final_path, report, spread, threads_per_job, train_seed
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CKPT = os.path.join(ROOT, "checkpoints", "ckpt.pt")
@@ -285,3 +285,78 @@ def test_seeds_refuses_bad_jobs_threads_and_repeated_seeds(tmp_path):
         result = run(args, tmp_path)
         assert result.returncode != 0
         assert message in result.stderr
+
+
+def test_against_pairs_runs_with_the_baseline_by_seed():
+    baseline = [
+        {"path": "base/seed1/final.pt", "seed": 1, "step": 5000, "bits_per_char": 2.236},
+        {"path": "base/seed1337/final.pt", "seed": 1337, "step": 5000, "bits_per_char": 2.237},
+        {"path": "base/seed2/final.pt", "seed": 2, "step": 5000, "bits_per_char": 2.250},
+        {"path": "base/seed7/final.pt", "seed": 7, "step": 5000, "bits_per_char": 2.240},
+    ]
+    runs = [  # a different order from the baseline, and seed 9 has no partner
+        {"path": "new/seed1337/final.pt", "seed": 1337, "step": 5000, "bits_per_char": 2.222},
+        {"path": "new/seed1/final.pt", "seed": 1, "step": 5000, "bits_per_char": 2.226},
+        {"path": "new/seed2/final.pt", "seed": 2, "step": 5000, "bits_per_char": 2.250},
+        {"path": "new/seed9/final.pt", "seed": 9, "step": 5000, "bits_per_char": 2.100},
+    ]
+    text = against(baseline, runs)
+    rows = [line for line in text.splitlines() if line.startswith("| 1")  or line.startswith("| 2")]
+    assert rows == [
+        "| 1337 | `base/seed1337` | 2.237 | `new/seed1337` | 2.222 | -0.015 |",
+        "| 1 | `base/seed1` | 2.236 | `new/seed1` | 2.226 | -0.010 |",
+        "| 2 | `base/seed2` | 2.250 | `new/seed2` | 2.250 | +0.000 |",
+    ]
+    diffs = [2.222 - 2.237, 2.226 - 2.236, 0.0]
+    se = statistics.stdev(diffs) / len(diffs) ** 0.5
+    assert (f"run - baseline over 3 seeds: mean {statistics.mean(diffs):+.3f} | std {statistics.stdev(diffs):.3f} | "
+            f"standard error {se:.3f} | run lower in 2, higher in 0, equal in 1") in text
+    # the baseline's spread is over the paired seeds only, not seed 7
+    assert f"seed-to-seed std over these seeds is {statistics.stdev([2.237, 2.236, 2.250]):.3f}" in text
+    assert "left out, no partner on the other side: seeds 9, 7" in text
+
+
+def test_against_with_one_pair_and_bad_seeds():
+    one = [{"path": "a/final.pt", "seed": 3, "step": 4, "bits_per_char": 2.30}]
+    other = [{"path": "b/final.pt", "seed": 3, "step": 4, "bits_per_char": 2.31}]
+    text = against(one, other)
+    assert "over 1 seed: mean +0.010 | std n/a (one pair) | run lower in 0, higher in 1, equal in 0" in text
+    assert "for scale" not in text and "left out" not in text
+    with pytest.raises(ValueError, match="stores no seed"):
+        against(one, [{**other[0], "seed": None}])
+    with pytest.raises(ValueError, match="seed 3 is in the runs twice"):
+        against(one, other * 2)
+    with pytest.raises(ValueError, match="no seed is in both"):
+        against(one, [{**other[0], "seed": 4}])
+
+
+def test_seeds_compares_two_recipes_seed_by_seed(tmp_path):
+    data = tiny_text(tmp_path)
+    for name, extra in (("base", []), ("wd", ["--weight-decay", "0.2"])):
+        result = run(["--seeds", "5", "6", "--out", str(tmp_path / name), "--data", str(data), "--device", "cpu",
+                      "--", *TINY_TRAIN, *extra], tmp_path)
+        assert result.returncode == 0, result.stderr
+    # the same seed starts both recipes from the same weights, so their first evaluation matches
+    for seed in (5, 6):
+        first = [(tmp_path / name / f"seed{seed}" / "train_log.txt").read_text().split("step     0 |")[1].split("\n")[0]
+                 for name in ("base", "wd")]
+        assert first[0] == first[1]
+
+    base = [str(tmp_path / "base" / f"seed{s}" / "ckpt.pt") for s in (5, 6)]
+    wd = [str(tmp_path / "wd" / f"seed{s}" / "ckpt.pt") for s in (5, 6)]
+    result = run(["--ckpts", *wd, "--baseline", *base, "--data", str(data), "--device", "cpu"], tmp_path)
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "Baseline:" in out and "Runs against the baseline, seed by seed:" in out
+    for seed in (5, 6):  # both sides scored at the last step, like the runs
+        assert f"| {seed} | `{tmp_path / 'base' / f'seed{seed}'}` |" in out
+        assert f"base/seed{seed}/final.pt` | {seed} | 4 |" in out
+    assert "run - baseline over 2 seeds: mean" in out
+
+    # a recipe against itself differs by exactly nothing
+    same = run(["--ckpts", *base, "--baseline", *reversed(base), "--data", str(data), "--device", "cpu"], tmp_path)
+    assert same.returncode == 0, same.stderr
+    assert "mean +0.000 | std 0.000 | standard error 0.000 | run lower in 0, higher in 0, equal in 2" in same.stdout
+
+    refused = run(["--ckpts", *wd, "--baseline", *base, "--pick", "both"], tmp_path)
+    assert refused.returncode != 0 and "--baseline pairs one score per run" in refused.stderr
