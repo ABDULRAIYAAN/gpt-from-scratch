@@ -23,12 +23,24 @@ def load_dataset(path: str = DEFAULT_PATH) -> str:
 
 def split_text(text: str, train_frac: float = 0.9) -> tuple[str, str]:
     """First train_frac of the characters for training, the rest for validation."""
+    if not (0.0 < train_frac < 1.0):
+        raise ValueError(f"train_frac must be between 0 and 1, got {train_frac}")
     n = int(train_frac * len(text))
     return text[:n], text[n:]
 
 
 def get_batch(data: torch.Tensor, block_size: int, batch_size: int, device: str):
     """Sample batch_size random chunks; targets are the inputs shifted one step right."""
+    if data.ndim != 1:
+        raise ValueError(f"data must be a 1D tensor, got {data.ndim}D")
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if block_size <= 0:
+        raise ValueError(f"block_size must be positive, got {block_size}")
+    if len(data) <= block_size:
+        raise ValueError(
+            f"data length ({len(data)}) must be greater than block_size ({block_size})"
+        )
     ix = torch.randint(len(data) - block_size, (batch_size,))
     x = torch.stack([data[i : i + block_size] for i in ix])
     y = torch.stack([data[i + 1 : i + block_size + 1] for i in ix])

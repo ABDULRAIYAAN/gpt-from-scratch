@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-19: Validate data loader arguments and add unit tests for data module
+
+**Why.** `data.py` handles reading the corpus, splitting into training and validation strings, and sampling random chunk batches for training. It lacked dedicated unit tests in `tests/`, and `get_batch` did not check that the input tensor was 1D or that batch size and block size were valid. If `block_size` equaled or exceeded data length, PyTorch threw an internal `randint` error rather than a clear diagnostic message.
+
+**What changed.** Added argument validation in `data.py`: `get_batch` now validates that `data` is a 1D tensor, `batch_size` and `block_size` are strictly positive, and `len(data) > block_size`. `split_text` also checks that `train_frac` is strictly between 0 and 1. Added a test suite in `tests/test_data.py` covering `split_text`, `get_batch`, `pick_device`, and `load_dataset`.
+
+**Tests.** Seven new tests verify correct output shapes `(B, T)` and target offset alignment, device placement, validation error messages on invalid arguments, dataset loading from disk, and handling of missing paths. All tests pass.
+
 ## 2026-12-18: A third seed for weight decay 0.2, and comparing recipes seed by seed
 
 **Why.** The open question on the roadmap was whether `--weight-decay 0.2` (matrices only) earns a new main checkpoint. Over two seeds it was 0.012 bits per character better than the default, which is about one seed-to-seed standard deviation of the learned model, so not enough on its own to retrain `checkpoints/rope.pt` and rebuild the demo. I wanted a third seed, and a proper way to read it: the two recipes share the seed, so the natural number is the difference within each seed, not two means side by side.
