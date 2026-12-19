@@ -36,7 +36,22 @@ def test_main_checkpoint_is_the_rotary_model():
     # with warmup + cosine decay (100 warmup steps, down to a tenth of the 1e-3 peak), no clipping
     assert ckpt["seed"] == 1337 and ckpt["lr_schedule"] == "cosine"
     assert ckpt["warmup_iters"] == 100 and ckpt["learning_rate"] == 1e-3 and ckpt["grad_clip"] == 0.0
+    # and AdamW weight decay 0.2 on the weight matrices only, biases and LayerNorm left alone
+    assert ckpt["weight_decay"] == 0.2 and ckpt["decay_all"] is False
     assert "optimizer" not in ckpt  # a plain checkpoint, not a resume file
+
+
+def test_weight_decay_shrank_the_matrices_only():
+    """What --weight-decay 0.2 does to the saved weights: the 2-D matrices are pulled towards
+    zero (L2 norm 35.5, against 46.2 for the same recipe and seed without it), while the
+    LayerNorm gains, which it leaves alone, grow a little above 1 (mean 1.065, against 1.003
+    when everything is decayed by 0.01 and 0.83 when everything is decayed by 0.1)."""
+    sd = torch.load(MAIN, map_location="cpu", weights_only=False)["model"]
+    matrices = [t for t in sd.values() if t.dim() >= 2]
+    norm = torch.sqrt(sum((t.double() ** 2).sum() for t in matrices)).item()
+    assert norm < 40.0
+    gains = torch.cat([t for k, t in sd.items() if k.endswith(".weight") and t.dim() == 1])
+    assert gains.mean().item() > 1.03
 
 
 def test_everything_defaults_to_it():
@@ -64,11 +79,11 @@ def test_saved_full_split_score_is_exact():
 @needs_data
 def test_it_beats_the_learned_model():
     """The reason for the swap: on the full validation split the rotary model needs clearly
-    fewer bits per character than the learned-position one (2.237 against 2.327)."""
+    fewer bits per character than the learned-position one (2.222 against 2.327)."""
     with open(DEFAULT_PATH, encoding="utf-8") as f:
         _, val_text = split_text(f.read())
     bits = {}
     for path in (MAIN, LEARNED):
         model, tok = load_checkpoint(path, "cpu")
         bits[path] = evaluate_text(model, tok, val_text)["bits_per_char"]
-    assert bits[LEARNED] - bits[MAIN] > 0.07
+    assert bits[LEARNED] - bits[MAIN] > 0.09

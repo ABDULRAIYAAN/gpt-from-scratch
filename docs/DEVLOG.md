@@ -1,5 +1,26 @@
 # Devlog
 
+## 2026-12-19: Weight decay 0.2 goes into the main model and the demo
+
+**Why.** Yesterday's third seed settled that `--weight-decay 0.2` on the weight matrices only beats the main recipe on every seed and every score (0.013 bits per character on average, 5-8 standard errors from zero). The open roadmap item was to actually ship it: retrain `checkpoints/rope.pt` with it and rebuild the browser demo, so the better model is the one people use.
+
+**What changed.** I retrained seed 1337 on both cores: `python train.py --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500`. It took 11.9 minutes and kept step 5,000 (val loss estimate 1.5390). That checkpoint is now `checkpoints/rope.pt`, so `sample.py`, `app.py` and `docs/index.html` pick it up with no code changes. I rebuilt `docs/index.html` with `python export_web.py`. Apart from the weights and the sample shown on load (meant to change, since the weights are new), only two lines of the page changed: the training row ("12 min" instead of "11 min") and the validation loss (1.54 instead of 1.55). I retook `assets/demo.png` from the rebuilt page in headless Chromium the same way as last time (1440 x 900 at 1.5x, seeded `Math.random`, 600 characters at normal speed), with no page errors.
+
+**The numbers.** Full validation split, bits per character (`results/train_log_rope_wd02_main.txt`):
+
+| | Learned (`ckpt.pt`) | Rotary, cosine (old main) | Rotary, cosine, weight decay 0.2 (new main) |
+|---|---|---|---|
+| Back-to-back windows (default) | 2.327 | 2.237 | 2.222 |
+| Through the cache (`--kv-cache`) | 2.272 | 2.178 | 2.162 |
+
+Scored the way the page writes, the new main model is 0.016 bits per character better than the one it replaces and 0.110 better than the learned model. The two-core run landed exactly on the one-thread sweep run (2.222, loss 1.5405), so the thread count didn't matter. Its weights match the sweep's too: the matrices have an L2 norm of 35.5 against 46.2 before, and the LayerNorm gains average 1.065 against 1.003. The train/val gap at the last step is 0.203 nats, against 0.206 before, so the stronger decay didn't change how much it overfits by much; it mostly helped both losses.
+
+**The rest.** The README's results table, the sentence under it, the weight decay section, the sample (same command, cut at the last whole speech), the quick start training command, the main page paragraph, the hyperparameter table, the project structure and the roadmap now describe the new model. Two lines in the weight decay section compared against "`checkpoints/rope.pt`" meaning the old model, so I changed them to "the main checkpoint of the time" to keep them true.
+
+**Tests.** `tests/test_main_checkpoint.py` now checks the main checkpoint was trained with `weight_decay` 0.2 and `decay_all` off, and a new test checks what that does to the saved weights: the matrices' L2 norm is under 40 and the mean LayerNorm gain is over 1.03. I also raised the required margin over the learned model from 0.07 to 0.09 bits per character. Putting the old checkpoint back in place makes exactly those three tests fail (no `weight_decay`, norm 46.2 and gain 1.003, and a margin just under 0.09), so they really pin the new model. The byte-for-byte rebuild of `docs/index.html`, the page's weights matching PyTorch's logits and sliding-cache probabilities, and the saved full-split score matching `evaluate.py` are already covered by existing tests against the new file. 347 tests pass.
+
+**Next.** Every CPU-sized improvement that has shown a real gain is now in the main model. The remaining roadmap item is the `full` config on a Colab T4, which needs a GPU.
+
 ## 2026-12-19: Validate data loader arguments and add unit tests for data module
 
 **Why.** `data.py` handles reading the corpus, splitting into training and validation strings, and sampling random chunk batches for training. It lacked dedicated unit tests in `tests/`, and `get_batch` did not check that the input tensor was 1D or that batch size and block size were valid. If `block_size` equaled or exceeded data length, PyTorch threw an internal `randint` error rather than a clear diagnostic message.
