@@ -1,5 +1,27 @@
 # Devlog
 
+## 2026-12-20: The bigram baseline in bits per character, and the best bigram by counting
+
+**Why.** Every GPT number in the README is bits per character on the full validation split, but the bigram baseline at the top of the results table was still a loss estimated from 200 random batches of 8 characters. It was the one row not on the same scale as the rest. I also wanted to know how good that baseline really is: a bigram is only a 65 x 65 table, so the best one can be written down by counting, and I'd never checked whether the trained one gets there.
+
+**What changed.** `bigram.py` used to load the text, split it and seed the generator at import time, so nothing in it could be tested without doing all that. Now the module only defines things and `main()` does the work. It uses `split_text` like `train.py` and `evaluate.py` (for characters that gives exactly the same tensors as the old token split), and the seed and order of random calls are unchanged, so the training log and the sample are identical to before, line for line. Two new functions: `count_table` counts how often each character follows each other one in the training text, adds `alpha` to every cell (add-alpha smoothing) and normalises each row into log-probabilities; `score` scores any bigram table on every character after the first, the same rule `evaluate.py` uses, so the numbers line up with the GPT checkpoints. After training, `bigram.py` prints a table with the trained model and the counted table side by side. `--counts-only` skips training and takes about a second, and `--alpha` sets the smoothing.
+
+**The numbers.** Full validation split, 111,540 characters (`results/bigram_eval.txt`):
+
+| Bigram | Train loss | Val loss | Bits/char |
+|---|---|---|---|
+| Trained, 3,000 steps | 2.4612 | 2.4889 | 3.591 |
+| Counted, alpha 1 | 2.4546 | 2.4819 | 3.581 |
+| Counted, alpha 0.1 | 2.4522 | 2.4838 | 3.583 |
+| Counted, alpha 0 | 2.4519 | inf | inf |
+| Uniform over 65 characters | | 4.1744 | 6.022 |
+
+The trained bigram is 0.010 bits per character behind the counted one, so the lecture's 3,000 steps get almost all the way. The plain counts (alpha 0) are the lowest possible loss on the training text, 2.4519, and the trained model is 0.009 nats above that. On validation they score infinity: 23 character pairs (187 validation characters in all), such as `Aj` and `rz`, never appear in the training 90%, so plain counts give them probability 0. Any amount of smoothing fixes that, and more smoothing helped a little here (alpha 1 beats 0.1 and 0.01). I picked alpha 1 as the default without tuning it on validation, since it's the textbook add-one choice. Against the main model's 2.222, the GPT is 1.36 bits per character better than the best bigram, and since a bigram table is the best you can do with one character of context, that whole gap comes from reading further back.
+
+**Tests.** New `tests/test_bigram.py` (11 tests): importing `bigram` no longer loads or trains anything; `count_table` is exactly the normalised pair counts, smoothing gives every cell a share and an unseen row a uniform one, and bad input is refused; `score` matches a plain loop and skips the first token; a uniform table scores log2(65); the plain counted table beats 20 random tables and a smoothed one on the text it was counted from; a bigram model trained on a toy sequence converges to that counted table's loss; `--alpha` below 0 is refused; `--counts-only` prints no training or sample; and the full-split numbers in the README (3.581, 6.022, and the infinite loss at alpha 0) are what the script prints.
+
+**README.** The results table has a bits-per-character column now (6.022, 3.591, 2.327, 2.222), with a few sentences under it on the counted baseline. I also added `--counts-only` to the quick start, a row for `count_table` and `score` in the "How it works" table, the new tests to the tests paragraph, and a ticked roadmap item.
+
 ## 2026-12-19: Weight decay 0.2 goes into the main model and the demo
 
 **Why.** Yesterday's third seed settled that `--weight-decay 0.2` on the weight matrices only beats the main recipe on every seed and every score (0.013 bits per character on average, 5-8 standard errors from zero). The open roadmap item was to actually ship it: retrain `checkpoints/rope.pt` with it and rebuild the browser demo, so the better model is the one people use.

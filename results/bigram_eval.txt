@@ -1,0 +1,76 @@
+$ python bigram.py
+step     0 | train loss 4.7305 | val loss 4.7241
+step   300 | train loss 2.8110 | val loss 2.8249
+step   600 | train loss 2.5434 | val loss 2.5682
+step   900 | train loss 2.4932 | val loss 2.5088
+step  1200 | train loss 2.4863 | val loss 2.5035
+step  1500 | train loss 2.4665 | val loss 2.4921
+step  1800 | train loss 2.4683 | val loss 2.4936
+step  2100 | train loss 2.4696 | val loss 2.4846
+step  2400 | train loss 2.4638 | val loss 2.4879
+step  2700 | train loss 2.4738 | val loss 2.4911
+step  3000 | train loss 2.4613 | val loss 2.4897
+
+--- sample ---
+
+THAr toud en: ty s come
+
+Pat s, ore wilkigulllo isowanornon ws alinthifofr
+Cuker:
+Thinertor wien IUCUng l t.
+And! he s thaswsantld was w,
+Aue y s Ind benteecofo thime me,
+
+
+API Win he qur s gtht t camis
+ARDWol ce.
+PUCite
+Harenthrvosen ndizGouncesere ballerrang; Va!
+COROne t mare.
+Tuc;
+Houd wnad; foured asiny we lyoundre k beZARo g ls we MII:
+Powor mese's we ant westh afre CI ond.
+Dqup fof ut wet d thy t a h'gr s,
+TCHe
+So me p-iswibes sofuescatt.
+
+
+Toubafr
+Anous gar, byor.
+O te,
+Sis ldou bicorthi
+
+full validation split: 111,540 characters
+
+| Bigram | Train loss | Val loss | Bits/char (val) |
+|---|---|---|---|
+| trained, 3,000 steps | 2.4612 | 2.4889 | **3.591** |
+| counted, alpha 1 | 2.4546 | 2.4819 | **3.581** |
+| uniform over 65 characters | | 4.1744 | 6.022 |
+
+$ python bigram.py --counts-only --alpha 0
+
+full validation split: 111,540 characters
+
+| Bigram | Train loss | Val loss | Bits/char (val) |
+|---|---|---|---|
+| counted, alpha 0 | 2.4519 | inf | **inf** |
+| uniform over 65 characters | | 4.1744 | 6.022 |
+
+$ python bigram.py --counts-only --alpha 0.01
+
+full validation split: 111,540 characters
+
+| Bigram | Train loss | Val loss | Bits/char (val) |
+|---|---|---|---|
+| counted, alpha 0.01 | 2.4519 | 2.4875 | **3.589** |
+| uniform over 65 characters | | 4.1744 | 6.022 |
+
+$ python bigram.py --counts-only --alpha 0.1
+
+full validation split: 111,540 characters
+
+| Bigram | Train loss | Val loss | Bits/char (val) |
+|---|---|---|---|
+| counted, alpha 0.1 | 2.4522 | 2.4838 | **3.583** |
+| uniform over 65 characters | | 4.1744 | 6.022 |
