@@ -36,6 +36,16 @@ class StreamDecoder:
         return self._utf8.decode(b"", final=True)
 
 
+def _validate_token_ids(ids: list[int], vocab_size: int) -> None:
+    if not isinstance(ids, (list, tuple)):
+        raise TypeError(f"expected list or tuple of integers, got {type(ids).__name__}")
+    for i in ids:
+        if not isinstance(i, int) or isinstance(i, bool):
+            raise TypeError(f"token id must be int, got {type(i).__name__}")
+        if i < 0 or i >= vocab_size:
+            raise ValueError(f"token id {i} out of range [0, {vocab_size})")
+
+
 class CharTokenizer:
     def __init__(self, chars: list[str]):
         self.chars = chars
@@ -51,12 +61,15 @@ class CharTokenizer:
         return len(self.chars)
 
     def encode(self, s: str) -> list[int]:
+        if not isinstance(s, str):
+            raise TypeError(f"expected str, got {type(s).__name__}")
         unknown = set(s) - self.stoi.keys()
         if unknown:
             raise ValueError(f"Characters not in vocabulary: {sorted(unknown)}")
         return [self.stoi[c] for c in s]
 
     def decode(self, ids: list[int]) -> str:
+        _validate_token_ids(ids, self.vocab_size)
         return "".join(self.itos[i] for i in ids)
 
     def decoder(self) -> StreamDecoder:
@@ -146,12 +159,15 @@ class BPETokenizer:
         return ids
 
     def encode(self, s: str) -> list[int]:
+        if not isinstance(s, str):
+            raise TypeError(f"expected str, got {type(s).__name__}")
         out = []
         for chunk in CHUNK_PATTERN.findall(s):
             out.extend(self._encode_chunk(chunk))
         return out
 
     def decode(self, ids: list[int]) -> str:
+        _validate_token_ids(ids, self.vocab_size)
         # A slice of tokens can end partway through a multi-byte character; show U+FFFD for it.
         return b"".join(self.vocab[i] for i in ids).decode("utf-8", errors="replace")
 

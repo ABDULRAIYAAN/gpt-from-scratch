@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-21: Input validation and error handling for tokenizers
+
+Both `CharTokenizer` and `BPETokenizer` assumed callers would only ever pass strings to `encode` and lists of valid integers to `decode`. Passing a non-string to `encode` could raise obscure internal errors like regex match errors or key errors, while `decode` would fail with an unhandled `KeyError` or `IndexError` when given an out-of-range token id. Even worse, `BPETokenizer.decode` quietly treated negative token ids as reverse indices into its vocabulary list instead of catching them.
+
+I added type and value checks to both tokenizers. Calling `encode` with anything other than a string now raises a clear `TypeError`. In `decode`, inputs must be a list or tuple of integers; non-integer elements (including booleans) raise `TypeError`, and negative or out-of-range token ids raise a `ValueError` indicating the valid range `[0, vocab_size)`.
+
+New unit tests in `tests/test_tokenizer.py` verify that `encode` and `decode` on both tokenizer implementations reject invalid input types, unknown characters, and out-of-range ids while continuing to accept lists and tuples of valid ids.
+
 ## 2026-12-20: The bigram baseline in bits per character, and the best bigram by counting
 
 **Why.** Every GPT number in the README is bits per character on the full validation split, but the bigram baseline at the top of the results table was still a loss estimated from 200 random batches of 8 characters. It was the one row not on the same scale as the rest. I also wanted to know how good that baseline really is: a bigram is only a 65 x 65 table, so the best one can be written down by counting, and I'd never checked whether the trained one gets there.

@@ -82,6 +82,75 @@ def test_char_tokenizer_unchanged():
         tok.encode("~")
 
 
+@pytest.mark.parametrize("bad_input", [123, None, ["a", "b"], b"hello"])
+def test_char_tokenizer_encode_rejects_non_string(bad_input):
+    tok = CharTokenizer.from_text(TEXT)
+    with pytest.raises(TypeError, match="expected str"):
+        tok.encode(bad_input)
+
+
+def test_char_tokenizer_encode_unknown_chars():
+    tok = CharTokenizer.from_text("abc")
+    with pytest.raises(ValueError, match="Characters not in vocabulary"):
+        tok.encode("abcd")
+
+
+@pytest.mark.parametrize("bad_ids", ["not a list", 123, None, {"a": 1}])
+def test_char_tokenizer_decode_rejects_non_sequence(bad_ids):
+    tok = CharTokenizer.from_text(TEXT)
+    with pytest.raises(TypeError, match="expected list or tuple"):
+        tok.decode(bad_ids)
+
+
+@pytest.mark.parametrize("bad_elem", [1.5, "0", None, True, False])
+def test_char_tokenizer_decode_rejects_non_integer_elements(bad_elem):
+    tok = CharTokenizer.from_text(TEXT)
+    with pytest.raises(TypeError, match="token id must be int"):
+        tok.decode([bad_elem])
+
+
+@pytest.mark.parametrize("bad_id", [-1, -100, 1000])
+def test_char_tokenizer_decode_rejects_out_of_range(bad_id):
+    tok = CharTokenizer.from_text("abc")
+    with pytest.raises(ValueError, match="out of range"):
+        tok.decode([bad_id])
+
+
+@pytest.mark.parametrize("bad_input", [123, None, ["a", "b"], b"hello"])
+def test_bpe_tokenizer_encode_rejects_non_string(bad_input):
+    tok = BPETokenizer.train(TEXT, 260)
+    with pytest.raises(TypeError, match="expected str"):
+        tok.encode(bad_input)
+
+
+@pytest.mark.parametrize("bad_ids", ["not a list", 123, None, {"a": 1}])
+def test_bpe_tokenizer_decode_rejects_non_sequence(bad_ids):
+    tok = BPETokenizer.train(TEXT, 260)
+    with pytest.raises(TypeError, match="expected list or tuple"):
+        tok.decode(bad_ids)
+
+
+@pytest.mark.parametrize("bad_elem", [1.5, "0", None, True, False])
+def test_bpe_tokenizer_decode_rejects_non_integer_elements(bad_elem):
+    tok = BPETokenizer.train(TEXT, 260)
+    with pytest.raises(TypeError, match="token id must be int"):
+        tok.decode([bad_elem])
+
+
+@pytest.mark.parametrize("bad_id", [-1, -5, 260, 500])
+def test_bpe_tokenizer_decode_rejects_out_of_range(bad_id):
+    tok = BPETokenizer.train(TEXT, 260)
+    with pytest.raises(ValueError, match="out of range"):
+        tok.decode([bad_id])
+
+
+def test_tokenizer_decode_accepts_tuples():
+    char_tok = CharTokenizer.from_text("abc")
+    assert char_tok.decode((0, 1, 2)) == "abc"
+    bpe_tok = BPETokenizer.train("abc", 256)
+    assert bpe_tok.decode(tuple(bpe_tok.encode("abc"))) == "abc"
+
+
 def test_load_tokenizer_from_state():
     bpe = BPETokenizer.train(TEXT, 280)
     again = load_tokenizer({"tokenizer": bpe.state()})
