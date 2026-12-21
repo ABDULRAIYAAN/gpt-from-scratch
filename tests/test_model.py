@@ -16,6 +16,7 @@ def random_ids(config, B=2, T=None, seed=0):
     g = torch.Generator().manual_seed(seed)
     return torch.randint(config.vocab_size, (B, T or config.block_size), generator=g)
 
+
 def test_attention_is_one_fused_linear():
     sa = MultiHeadAttention(TINY)
     assert sa.qkv.weight.shape == (3 * TINY.n_embd, TINY.n_embd)
@@ -189,6 +190,50 @@ def test_generate_idx_validation():
     # Other integer types (e.g. int32) are accepted and generate tokens successfully
     out = model.generate(valid_idx.to(torch.int32), max_new_tokens=2)
     assert out.shape == (1, 6)
+
+
+def test_gptconfig_validation():
+    # Valid configuration instantiates without error
+    config = GPTConfig(vocab_size=10, block_size=16, n_embd=32, n_head=4, n_layer=2)
+    assert config.vocab_size == 10
+
+    # Invalid vocab_size
+    with pytest.raises(ValueError, match="vocab_size must be a positive integer"):
+        GPTConfig(vocab_size=0)
+    with pytest.raises(ValueError, match="vocab_size must be a positive integer"):
+        GPTConfig(vocab_size=-5)
+
+    # Invalid block_size
+    with pytest.raises(ValueError, match="block_size must be a positive integer"):
+        GPTConfig(block_size=0)
+
+    # Invalid n_embd and head divisibility
+    with pytest.raises(ValueError, match="n_embd must be a positive integer"):
+        GPTConfig(n_embd=0)
+    with pytest.raises(ValueError, match="n_embd.*must be divisible by n_head"):
+        GPTConfig(n_embd=33, n_head=4)
+
+    # Invalid n_head
+    with pytest.raises(ValueError, match="n_head must be a positive integer"):
+        GPTConfig(n_head=0)
+
+    # Invalid n_layer
+    with pytest.raises(ValueError, match="n_layer must be a positive integer"):
+        GPTConfig(n_layer=-1)
+
+    # Invalid dropout
+    with pytest.raises(ValueError, match=r"dropout must be in \[0.0, 1.0\)"):
+        GPTConfig(dropout=-0.1)
+    with pytest.raises(ValueError, match=r"dropout must be in \[0.0, 1.0\)"):
+        GPTConfig(dropout=1.0)
+
+    # Invalid tie_weights type
+    with pytest.raises(TypeError, match="tie_weights must be a boolean"):
+        GPTConfig(tie_weights="true")
+
+    # Invalid pos_emb
+    with pytest.raises(AssertionError, match="pos_emb must be one of"):
+        GPTConfig(pos_emb="invalid")
 
 
 def test_parameter_count_unchanged():

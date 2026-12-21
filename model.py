@@ -40,6 +40,25 @@ class GPTConfig:
     # "learned" by default so older checkpoints, which don't store this, load as they were trained.
     pos_emb: str = "learned"
 
+    def __post_init__(self):
+        if type(self.vocab_size) is not int or self.vocab_size <= 0:
+            raise ValueError(f"vocab_size must be a positive integer, got {self.vocab_size}")
+        if type(self.block_size) is not int or self.block_size <= 0:
+            raise ValueError(f"block_size must be a positive integer, got {self.block_size}")
+        if type(self.n_embd) is not int or self.n_embd <= 0:
+            raise ValueError(f"n_embd must be a positive integer, got {self.n_embd}")
+        if type(self.n_head) is not int or self.n_head <= 0:
+            raise ValueError(f"n_head must be a positive integer, got {self.n_head}")
+        if self.n_embd % self.n_head != 0:
+            raise ValueError(f"n_embd ({self.n_embd}) must be divisible by n_head ({self.n_head})")
+        if type(self.n_layer) is not int or self.n_layer <= 0:
+            raise ValueError(f"n_layer must be a positive integer, got {self.n_layer}")
+        if isinstance(self.dropout, bool) or not isinstance(self.dropout, (int, float)) or not 0.0 <= self.dropout < 1.0:
+            raise ValueError(f"dropout must be in [0.0, 1.0), got {self.dropout}")
+        if not isinstance(self.tie_weights, bool):
+            raise TypeError(f"tie_weights must be a boolean, got {type(self.tie_weights).__name__}")
+        assert self.pos_emb in POS_EMBS, f"pos_emb must be one of {POS_EMBS}, got {self.pos_emb!r}"
+
 
 POS_EMBS = ("learned", "rope")
 ROPE_BASE = 10000.0  # the wavelengths of the rotations run from 2*pi to about 2*pi*ROPE_BASE positions
@@ -179,7 +198,6 @@ class MultiHeadAttention(nn.Module):
 
     def __init__(self, config: GPTConfig):
         super().__init__()
-        assert config.n_embd % config.n_head == 0, "n_embd must be divisible by n_head"
         self.n_head = config.n_head
         self.head_size = config.n_embd // config.n_head
         # Rows [0:C) are queries, [C:2C) keys, [2C:3C) values; head h owns rows h*H:(h+1)*H of each.
@@ -272,7 +290,6 @@ class Block(nn.Module):
 class GPT(nn.Module):
     def __init__(self, config: GPTConfig):
         super().__init__()
-        assert config.pos_emb in POS_EMBS, f"pos_emb must be one of {POS_EMBS}, got {config.pos_emb!r}"
         self.config = config
         self.token_embedding_table = nn.Embedding(config.vocab_size, config.n_embd)
         if config.pos_emb == "learned":

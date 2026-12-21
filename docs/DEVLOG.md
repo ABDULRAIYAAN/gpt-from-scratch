@@ -1,5 +1,11 @@
 # Devlog
 
+## 2026-12-22: Validating model configurations early
+
+Model configurations previously allowed invalid settings like negative dimensions, zero sequence lengths, non-divisible embedding and head counts, or out-of-range dropout rates to pass silently through initialization, only to fail later during tensor operations or layer construction with obscure errors.
+
+Added a post-init check on GPTConfig that catches invalid parameter values immediately with clear error messages. New test functions cover every field constraint on the configuration dataclass.
+
 ## 2026-12-21: Where the bits go, by kind of character
 
 **Why.** Every number so far has been one average over the whole validation split, or that average split by how much context each prediction had. Neither says *what* the model finds hard. I wanted to know which characters the 2.222 bits per character are actually spent on, and which kinds of character the extra context over a bigram (and the switch to rotary positions) helped with.
