@@ -8,13 +8,16 @@ import torch
 from torch.nn import functional as F
 
 from data import DEFAULT_PATH, split_text
-from evaluate import (check_window, context_buckets, evaluate_text, load_checkpoint, loss_by_char_context,
-                      loss_by_context, nll_by_context, per_target_nll, token_char_counts, total_nll)
+from bigram import count_table, score
+from evaluate import (CHAR_CLASSES, bigram_by_char_class, char_classes, check_window, class_rows, context_buckets,
+                      evaluate_text, load_checkpoint, loss_by_char_class, loss_by_char_context, loss_by_context,
+                      nll_by_context, per_target_nll, token_char_counts, total_nll)
 from model import GPT, GPTConfig
 from tokenizer import BPETokenizer, CharTokenizer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CKPT = os.path.join(ROOT, "checkpoints", "ckpt.pt")
+ROPE = os.path.join(ROOT, "checkpoints", "rope.pt")
 
 TINY = GPTConfig(vocab_size=11, block_size=8, n_embd=16, n_head=2, n_layer=2, dropout=0.0)
 
@@ -467,3 +470,137 @@ def test_window_on_the_command_line(tmp_path):
     for extra in [["--window", "9"], ["--window", "4", "--stride", "5"]]:
         res = subprocess.run(cmd + extra, capture_output=True, text=True, cwd=ROOT)
         assert res.returncode == 2 and "Traceback" not in res.stderr and str(path) in res.stderr
+
+
+# ---- bits per character by kind of character (--by-class) ----
+
+
+def test_char_classes_sort_every_kind_of_character():
+    text = "ROMEO:\nI'll go; 'tis well-a-day."
+    expected = {
+        "R": "word start, capital", "O": "inside a word, capital", ":": "punctuation", "\n": "newline",
+        " ": "space", ";": "punctuation", "-": "punctuation", ".": "punctuation", "'": "punctuation",
+    }
+    classes = [CHAR_CLASSES[k] for k in char_classes(text).tolist()]
+    assert len(classes) == len(text)
+    for ch, name in zip(text, classes):
+        if ch in expected:
+            assert name == expected[ch], ch
+    def at(word, i):  # the class of word[i] at the word's first occurrence in text
+        return classes[text.index(word) + i]
+    assert at("I'll", 0) == "word start, capital"
+    assert at("I'll", 2) == at("I'll", 3) == "inside a word, lowercase"  # an apostrophe inside a word joins it
+    assert at("'tis", 1) == "word start, lowercase"                       # ... but not one that starts a word
+    assert at("go", 0) == "word start, lowercase" and at("go", 1) == "inside a word, lowercase"
+    assert at("-a-", 1) == "word start, lowercase" and at("-day", 1) == "word start, lowercase"
+    assert char_classes("").shape == (0,)
+
+
+def test_class_rows_add_up_to_the_total():
+    text = SPEECH
+    nll = torch.rand(len(text) - 1, generator=torch.Generator().manual_seed(0), dtype=torch.float64) * 3
+    rows = class_rows(nll, text)
+    assert sum(r["chars"] for r in rows) == len(text) - 1
+    assert sum(r["share"] for r in rows) == pytest.approx(1.0)
+    assert sum(r["bits_share"] for r in rows) == pytest.approx(1.0)
+    total_bits = sum(r["bits_per_char"] * r["chars"] for r in rows)
+    assert total_bits == pytest.approx(nll.sum().item() / math.log(2))
+    assert [r["class"] for r in rows] == [c for c in CHAR_CLASSES if any(r["class"] == c for r in rows)]
+    with pytest.raises(ValueError, match="one value per character"):
+        class_rows(nll[:-1], text)
+
+
+def test_class_rows_score_each_target_under_its_own_class():
+    # Spend a different, known number of nats on each kind of character; every row gets exactly its own.
+    text = "ROMEO:\nI'll go; 'tis well-a-day."
+    target_class = char_classes(text)[1:]
+    nll = (target_class + 1).double() * math.log(2)  # class k costs k+1 bits
+    for r in class_rows(nll, text):
+        assert r["bits_per_char"] == pytest.approx(CHAR_CLASSES.index(r["class"]) + 1)
+        assert r["chars"] == int((target_class == CHAR_CLASSES.index(r["class"])).sum())
+
+
+@pytest.mark.parametrize("stride", [None, 3])
+def test_loss_by_char_class_averages_to_evaluate_text(stride):
+    tok = CharTokenizer.from_text(SPEECH)
+    torch.manual_seed(2)
+    model = GPT(GPTConfig(**{**vars(TINY), "vocab_size": tok.vocab_size})).train()
+    rows = loss_by_char_class(model, tok, SPEECH, stride=stride)
+    r = evaluate_text(model, tok, SPEECH, stride=stride)
+    assert sum(row["bits_per_char"] * row["chars"] for row in rows) / r["chars"] == pytest.approx(r["bits_per_char"])
+    assert model.training  # left in the mode it was given
+
+
+def test_loss_by_char_class_refuses_bpe():
+    model, tok = tiny_bpe(SPEECH)
+    with pytest.raises(ValueError, match="character-level"):
+        loss_by_char_class(model, tok, SPEECH)
+
+
+def test_bigram_by_char_class_matches_bigram_py():
+    train_text, val_text = split_text(SPEECH * 4)
+    tok = CharTokenizer.from_text(SPEECH)
+    rows = bigram_by_char_class(tok, train_text, val_text)
+    table = count_table(torch.tensor(tok.encode(train_text)), tok.vocab_size, 1.0)
+    whole = score(table, torch.tensor(tok.encode(val_text)))
+    total = sum(r["bits_per_char"] * r["chars"] for r in rows) / sum(r["chars"] for r in rows)
+    assert total == pytest.approx(whole["bits_per_char"])
+
+
+def test_by_class_on_the_command_line(tmp_path):
+    text = SPEECH * 3
+    data = tmp_path / "speech.txt"
+    data.write_text(text, encoding="utf-8")
+    train_text, val_text = split_text(text)
+    tok = CharTokenizer.from_text(text)
+    paths, models = [], []
+    for seed in (1, 2):
+        torch.manual_seed(seed)
+        model = GPT(GPTConfig(**{**vars(TINY), "vocab_size": tok.vocab_size})).eval()
+        path = tmp_path / f"char{seed}.pt"
+        torch.save({"model": model.state_dict(), "model_config": vars(model.config), "tokenizer": tok.state()}, path)
+        paths.append(str(path))
+        models.append(model)
+    cmd = [sys.executable, os.path.join(ROOT, "evaluate.py"), *paths, "--data", str(data), "--device", "cpu"]
+    out = subprocess.run(cmd + ["--by-class"], capture_output=True, text=True, check=True, cwd=ROOT).stdout
+    assert out.count("by kind of character predicted") == 2
+    first = [loss_by_char_class(m, tok, val_text) for m in models]
+    bigram = bigram_by_char_class(tok, train_text, val_text)
+    for i, b in enumerate(bigram):
+        assert (f"| {b['class']} | {b['share']:.1%} | {b['bits_per_char']:.3f} | "
+                f"{first[0][i]['bits_per_char']:.3f} | {first[1][i]['bits_per_char']:.3f} |") in out
+
+    # A BPE checkpoint or --kv-cache: a clear error, not a traceback.
+    bpe_model, bpe_tok = tiny_bpe(text)
+    bpe_path = tmp_path / "bpe.pt"
+    torch.save({"model": bpe_model.state_dict(), "model_config": vars(bpe_model.config),
+                "tokenizer": bpe_tok.state()}, bpe_path)
+    for args in [[str(bpe_path), "--by-class"], [paths[0], "--by-class", "--kv-cache"]]:
+        res = subprocess.run([sys.executable, os.path.join(ROOT, "evaluate.py"), *args, "--data", str(data),
+                              "--device", "cpu"], capture_output=True, text=True, cwd=ROOT)
+        assert res.returncode == 2 and "Traceback" not in res.stderr and "--by-class" in res.stderr
+
+
+@pytest.mark.skipif(not (os.path.exists(ROPE) and os.path.exists(CKPT) and os.path.exists(DEFAULT_PATH)),
+                    reason="trained checkpoints or dataset not present")
+def test_by_class_numbers_in_the_readme():
+    with open(DEFAULT_PATH, encoding="utf-8") as f:
+        train_text, val_text = split_text(f.read())
+    rows = {}
+    for name, path in [("learned", CKPT), ("rope", ROPE)]:
+        model, tok = load_checkpoint(path, "cpu")
+        rows[name] = {r["class"]: r for r in loss_by_char_class(model, tok, val_text)}
+    rows["bigram"] = {r["class"]: r for r in bigram_by_char_class(tok, train_text, val_text)}
+    bpc = {k: {c: round(r["bits_per_char"], 3) for c, r in v.items()} for k, v in rows.items()}
+    assert bpc["bigram"]["inside a word, lowercase"] == 3.521
+    assert bpc["learned"]["inside a word, lowercase"] == 2.009
+    assert bpc["rope"]["inside a word, lowercase"] == 1.864
+    assert bpc["rope"]["word start, lowercase"] == 4.000
+    assert bpc["rope"]["space"] == 0.643
+    # Word starts are about a sixth of the characters but carry about a third of the main model's bits.
+    starts = [rows["rope"][c] for c in ("word start, lowercase", "word start, capital")]
+    assert round(sum(r["share"] for r in starts), 3) == 0.182
+    assert round(sum(r["bits_share"] for r in starts), 3) == 0.339
+    # Every kind of character is easier for both GPTs than for the best bigram.
+    for c in CHAR_CLASSES:
+        assert bpc["rope"][c] < bpc["learned"][c] < bpc["bigram"][c]

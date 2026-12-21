@@ -1,5 +1,31 @@
 # Devlog
 
+## 2026-12-21: Where the bits go, by kind of character
+
+**Why.** Every number so far has been one average over the whole validation split, or that average split by how much context each prediction had. Neither says *what* the model finds hard. I wanted to know which characters the 2.222 bits per character are actually spent on, and which kinds of character the extra context over a bigram (and the switch to rotary positions) helped with.
+
+**What changed.** New `evaluate.py --by-class`. `char_classes` labels every character of the text as a word start or a letter inside a word (each split into lowercase and capital), a space, a newline or punctuation. A letter is inside a word if the character before it is a letter, or an apostrophe that follows a letter, so "I'll" is one word but "'tis" starts at the "t". `class_rows` takes the per-character nats from `per_target_nll` (the same windows as the main score, so `--stride` and `--window` work) and adds each one to its target's class, reporting the class's share of the characters, its share of the bits and its own bits per character. `bigram_by_char_class` does the same with the bigram table counted from the training text (`bigram.count_table`, add-one smoothing), and the command prints that next to the checkpoints as the one-character-of-context reference. It only takes character checkpoints: a BPE token often holds the end of one word, a space and the start of the next, so its bits can't be shared out honestly. A BPE checkpoint or `--kv-cache` with it gives a clear error instead of a traceback.
+
+**The numbers.** Full validation split, back-to-back windows, bits per character (`results/class_eval.txt`; the whole run takes about 8 seconds on the CPU):
+
+| Character | Share | Bigram (counted) | Learned | Main (rotary) | Main's share of bits |
+|---|---|---|---|---|---|
+| Word start, lowercase | 14.3% | 4.317 | 4.043 | 4.000 | 25.7% |
+| Word start, capital | 3.9% | 5.229 | 4.742 | 4.681 | 8.2% |
+| Inside a word, lowercase | 52.1% | 3.521 | 2.009 | 1.864 | 43.7% |
+| Inside a word, capital | 5.3% | 4.681 | 2.902 | 2.850 | 6.8% |
+| Space | 14.9% | 1.927 | 0.738 | 0.643 | 4.3% |
+| Newline | 4.0% | 1.797 | 0.954 | 0.925 | 1.7% |
+| Punctuation | 5.5% | 5.775 | 3.911 | 3.873 | 9.6% |
+
+The clearest finding is that picking the next word is where the model struggles. Word starts are 18.2% of the characters but 33.9% of the main model's bits, at about 4 bits each, and the GPT only beats the bigram there by 6-11%. Lowercase letters inside a word drop by 43-47% and spaces by 62-67%, so once a word has started the model mostly knows how to spell it and when to end it. Capitals inside a word are 99% speaker names on their own lines (`ROMEO:`), which it can finish after a letter or two. I also split the 0.104 bits per character that the main model gained over the learned-position model: 0.076 of it (72%) comes from lowercase letters inside words and 0.014 (14%) from spaces, and only 0.009 from word starts. So rotary positions made it a better speller but not a better chooser of words. Both GPTs beat the bigram on every class, and the main model beats the learned one on every class too.
+
+**Tests.** Eight new tests in `tests/test_evaluate.py`: `char_classes` labels a line with a speaker name, an apostrophe inside a word, one at a word start and a hyphenated word correctly; class rows add back up to the total characters, the total bits and 100% of both shares; a target that costs a known number of bits per class lands in its own row exactly; `loss_by_char_class` averages back to `evaluate_text` (also with `--stride 3`) and leaves the model in training mode if it was; BPE is refused; the bigram rows average to `bigram.py`'s own score; the command line prints the side-by-side table with the same numbers as the functions, and refuses BPE and `--kv-cache` with exit code 2; and the README's numbers are what the committed checkpoints give.
+
+**README.** New "Where the bits go" section under the results, a line in the options list, a paragraph on `--by-class`, a row in the "How it works" table, the tests paragraph, the project structure line for `evaluate.py`, and a ticked roadmap item.
+
+**Next.** Word starts are the obvious target. It would be interesting to see whether they get better with more context than with a bigger model, using `--by-class` together with `--by-context` on the 32- and 64-character window checkpoints.
+
 ## 2026-12-21: Input validation and error handling for tokenizers
 
 Both `CharTokenizer` and `BPETokenizer` assumed callers would only ever pass strings to `encode` and lists of valid integers to `decode`. Passing a non-string to `encode` could raise obscure internal errors like regex match errors or key errors, while `decode` would fail with an unhandled `KeyError` or `IndexError` when given an out-of-range token id. Even worse, `BPETokenizer.decode` quietly treated negative token ids as reverse indices into its vocabulary list instead of catching them.

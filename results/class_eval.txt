@@ -1,0 +1,44 @@
+$ python evaluate.py --by-class checkpoints/ckpt.pt checkpoints/rope.pt
+
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.6126 | 2.327 | **2.327** |
+| `checkpoints/rope.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5405 | 2.222 | **2.222** |
+
+`checkpoints/ckpt.pt` by kind of character predicted:
+
+| Character | Count | Share of characters | Share of bits | Bits/char |
+|---|---|---|---|---|
+| word start, lowercase | 15,921 | 14.3% | 24.8% | 4.043 |
+| word start, capital | 4,368 | 3.9% | 8.0% | 4.742 |
+| inside a word, lowercase | 58,084 | 52.1% | 45.0% | 2.009 |
+| inside a word, capital | 5,955 | 5.3% | 6.7% | 2.902 |
+| space | 16,617 | 14.9% | 4.7% | 0.738 |
+| newline | 4,475 | 4.0% | 1.6% | 0.954 |
+| punctuation | 6,119 | 5.5% | 9.2% | 3.911 |
+
+`checkpoints/rope.pt` by kind of character predicted:
+
+| Character | Count | Share of characters | Share of bits | Bits/char |
+|---|---|---|---|---|
+| word start, lowercase | 15,921 | 14.3% | 25.7% | 4.000 |
+| word start, capital | 4,368 | 3.9% | 8.2% | 4.681 |
+| inside a word, lowercase | 58,084 | 52.1% | 43.7% | 1.864 |
+| inside a word, capital | 5,955 | 5.3% | 6.8% | 2.850 |
+| space | 16,617 | 14.9% | 4.3% | 0.643 |
+| newline | 4,475 | 4.0% | 1.7% | 0.925 |
+| punctuation | 6,119 | 5.5% | 9.6% | 3.873 |
+
+Bits per character by kind of character, next to the best bigram counted from the training text:
+
+| Character | Share of characters | Bigram (counted) | `checkpoints/ckpt.pt` | `checkpoints/rope.pt` |
+|---|---|---|---|---|
+| word start, lowercase | 14.3% | 4.317 | 4.043 | 4.000 |
+| word start, capital | 3.9% | 5.229 | 4.742 | 4.681 |
+| inside a word, lowercase | 52.1% | 3.521 | 2.009 | 1.864 |
+| inside a word, capital | 5.3% | 4.681 | 2.902 | 2.850 |
+| space | 14.9% | 1.927 | 0.738 | 0.643 |
+| newline | 4.0% | 1.797 | 0.954 | 0.925 |
+| punctuation | 5.5% | 5.775 | 3.911 | 3.873 |

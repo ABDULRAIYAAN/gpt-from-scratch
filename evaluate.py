@@ -20,6 +20,7 @@ Usage:
     python evaluate.py --by-context chars ckpt.pt bpe/ckpt.pt # ... counted in characters, side by side
     python evaluate.py --window 32 --stride 1 a.pt b.pt       # the same 32 tokens of context for both
     python evaluate.py --kv-cache                             # score it the way cached generation reads text
+    python evaluate.py --by-class ckpt.pt rope.pt             # bits per character by kind of character
 """
 
 import argparse
@@ -28,6 +29,7 @@ import math
 import torch
 from torch.nn import functional as F
 
+from bigram import count_table
 from data import DEFAULT_PATH, load_dataset, pick_device, split_text
 from model import GPT, GPTConfig, KVCache
 from tokenizer import CharTokenizer, load_tokenizer
@@ -304,6 +306,95 @@ def loss_by_char_context(model: GPT, tok, text: str, stride: int | None = None, 
                      "loss": nats / n, "bits_per_char": nats / max(n_chars, 1) / math.log(2)})
     return rows
 
+# The kinds of character --by-class reports on, in the order its tables list them.
+CHAR_CLASSES = (
+    "word start, lowercase",
+    "word start, capital",
+    "inside a word, lowercase",
+    "inside a word, capital",
+    "space",
+    "newline",
+    "punctuation",
+)
+
+
+def char_classes(text: str) -> torch.Tensor:
+    """The CHAR_CLASSES index of every character of text, as a (len(text),) tensor.
+
+    A letter is inside a word when the character before it is a letter, or an apostrophe
+    that itself follows a letter ("I'll", "o'er"); otherwise it starts a word, so the "t" of
+    "'tis" and the "d" of "well-a-day"'s last part are word starts. Every character that is
+    not a letter, a space or a newline counts as punctuation (Tiny Shakespeare has no digits).
+    """
+    classes = torch.empty(len(text), dtype=torch.long)
+    for i, ch in enumerate(text):
+        if ch.isalpha():
+            prev = text[i - 1] if i >= 1 else ""
+            inside = prev.isalpha() or (prev == "'" and i >= 2 and text[i - 2].isalpha())
+            classes[i] = (2 if inside else 0) + (1 if ch.isupper() else 0)
+        elif ch == " ":
+            classes[i] = 4
+        elif ch == "\n":
+            classes[i] = 5
+        else:
+            classes[i] = 6
+    return classes
+
+
+def class_rows(nll: torch.Tensor, text: str) -> list[dict]:
+    """Group per-character nats by the kind of character predicted.
+
+    nll is (len(text)-1,): entry j-1 is the nats spent on text[j] (the first character is
+    never predicted). Each row has the class, how many characters of it were predicted, their
+    share of all characters, their share of all the bits (where the model's surprise goes),
+    and the class's own bits per character. The rows' bits add back up to the total.
+    """
+    if len(nll) != len(text) - 1:
+        raise ValueError(f"expected one value per character after the first ({len(text) - 1}), got {len(nll)}")
+    target_class = char_classes(text)[1:]                                                   # (N-1,)
+    K = len(CHAR_CLASSES)
+    sums = torch.zeros(K, dtype=torch.float64).index_add_(0, target_class, nll.double())   # (K,) nats
+    counts = torch.bincount(target_class, minlength=K)                                      # (K,)
+    total_nats, total_chars = sums.sum().item(), len(nll)
+    rows = []
+    for k, name in enumerate(CHAR_CLASSES):
+        n = int(counts[k])
+        if n == 0:
+            continue
+        rows.append({"class": name, "chars": n, "share": n / total_chars,
+                     "bits_share": sums[k].item() / total_nats,
+                     "bits_per_char": sums[k].item() / n / math.log(2)})
+    return rows
+
+
+def loss_by_char_class(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                       window: int | None = None) -> list[dict]:
+    """Score text with a character model and report bits per character for each CHAR_CLASSES kind.
+
+    Uses exactly the windows of total_nll (per_target_nll), so the rows add back up to
+    evaluate_text's bits per character. Only for the character tokenizer: a BPE token can
+    hold a word start, the rest of the word and the space after it, so its nats can't be
+    split between kinds of character.
+    """
+    if not isinstance(tok, CharTokenizer):
+        raise ValueError("loss by kind of character needs a character-level checkpoint: a BPE token "
+                         "covers several kinds of character at once")
+    ids = torch.tensor(tok.encode(text), dtype=torch.long)
+    nll, _ = per_target_nll(model, ids, stride, batch_size, window)  # (N-1,)
+    return class_rows(nll, text)
+
+
+def bigram_by_char_class(tok: CharTokenizer, train_text: str, text: str, alpha: float = 1.0) -> list[dict]:
+    """The same breakdown for the best bigram counted from train_text (bigram.count_table).
+
+    A bigram sees only the previous character, so putting it next to a GPT shows which kinds
+    of character the extra context helps with.
+    """
+    table = count_table(torch.tensor(tok.encode(train_text)), tok.vocab_size, alpha)  # (V, V)
+    ids = torch.tensor(tok.encode(text))
+    nll = -table[ids[:-1], ids[1:]]                                                    # (N-1,)
+    return class_rows(nll, text)
+
 
 def load_checkpoint(path: str, device: str):
     ckpt = torch.load(path, map_location=device)
@@ -329,16 +420,20 @@ def main():
     p.add_argument("--kv-cache", action="store_true",
                    help="score one token at a time through the key/value cache, the way sample.py --kv-cache "
                         "sees the text (a window that restarts when full, or slides for --pos-emb rope models)")
+    p.add_argument("--by-class", action="store_true",
+                   help="also break each character checkpoint's bits per character down by the kind of character "
+                        "predicted (word starts, the rest of words, capitals, spaces, newlines, punctuation), "
+                        "next to the best bigram counted from the training text")
     args = p.parse_args()
-    if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context):
+    if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class):
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
-                "--stride, --window or --by-context")
+                "--stride, --window, --by-context or --by-class")
 
     device = pick_device(args.device)
-    _, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
+    train_text, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     print(f"validation split: {len(val_text):,} characters\n")
 
-    rows, breakdowns = [], []
+    rows, breakdowns, by_class = [], [], []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
         try:
@@ -346,12 +441,17 @@ def main():
             check_stride(args.stride, window)
         except ValueError as e:
             p.error(f"{path}: {e}")
+        if args.by_class and not isinstance(tok, CharTokenizer):
+            p.error(f"{path}: --by-class needs character-level checkpoints, since a BPE token covers "
+                    "several kinds of character at once")
         r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window, args.kv_cache)
         if args.by_context == "tokens":
             breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
         elif args.by_context == "chars":
             breakdowns.append((path, tok, loss_by_char_context(model, tok, val_text, args.stride, args.batch_size,
                                                                window)))
+        if args.by_class:
+            by_class.append((path, tok, loss_by_char_class(model, tok, val_text, args.stride, args.batch_size, window)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
         context = window * r["chars_per_token"]
         rows.append(
@@ -395,6 +495,25 @@ def main():
         for s in spans:
             cells = [f"{t[s]['bits_per_char']:.3f}" if s in t else "" for t in tables]
             print(f"| {span({'context': s})} | " + " | ".join(cells) + " |")
+
+    if by_class:
+        for path, _, classes in by_class:
+            print(f"\n`{path}` by kind of character predicted:\n")
+            print("| Character | Count | Share of characters | Share of bits | Bits/char |")
+            print("|---|---|---|---|---|")
+            for c in classes:
+                print(f"| {c['class']} | {c['chars']:,} | {c['share']:.1%} | {c['bits_share']:.1%} | "
+                      f"{c['bits_per_char']:.3f} |")
+        # Every checkpoint is scored on the same validation characters, so the rows line up, and one
+        # counted bigram (over the first checkpoint's character set) is the reference for all of them.
+        bigram = bigram_by_char_class(by_class[0][1], train_text, val_text)
+        print("\nBits per character by kind of character, next to the best bigram counted from the training text:\n")
+        print("| Character | Share of characters | Bigram (counted) | " + " | ".join(f"`{path}`" for path, _, _ in by_class)
+              + " |")
+        print("|---|---|---|" + "---|" * len(by_class))
+        for i, b in enumerate(bigram):
+            cells = [f"{b['bits_per_char']:.3f}"] + [f"{classes[i]['bits_per_char']:.3f}" for _, _, classes in by_class]
+            print(f"| {b['class']} | {b['share']:.1%} | " + " | ".join(cells) + " |")
 
 if __name__ == "__main__":
     main()
