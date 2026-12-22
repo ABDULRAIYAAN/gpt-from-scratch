@@ -3,7 +3,15 @@ import os
 import pytest
 import torch
 
-from tokenizer import CHUNK_PATTERN, BPETokenizer, CharTokenizer, load_tokenizer, merge_pair
+from tokenizer import (
+    CHUNK_PATTERN,
+    BPETokenizer,
+    CharTokenizer,
+    StreamDecoder,
+    StreamingDecoder,
+    load_tokenizer,
+    merge_pair,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CKPT = os.path.join(ROOT, "checkpoints", "ckpt.pt")
@@ -70,9 +78,28 @@ def test_bpe_never_merges_across_words():
     assert all(b"t t" not in piece and b"e c" not in piece for piece in tok.vocab)
 
 
-def test_bpe_rejects_tiny_vocab():
-    with pytest.raises(ValueError):
-        BPETokenizer.train(TEXT, 100)
+@pytest.mark.parametrize("bad_vocab", [255, 100, 0, -1, -50])
+def test_bpe_train_rejects_tiny_or_negative_vocab(bad_vocab):
+    with pytest.raises(ValueError, match="vocab_size must be at least 256"):
+        BPETokenizer.train(TEXT, bad_vocab)
+
+
+@pytest.mark.parametrize("bad_text", [123, None, ["hello"], b"hello"])
+def test_bpe_train_rejects_non_string_text(bad_text):
+    with pytest.raises(TypeError, match="expected str for text"):
+        BPETokenizer.train(bad_text, 300)
+
+
+@pytest.mark.parametrize("bad_vocab", ["300", 300.5, None, True, False])
+def test_bpe_train_rejects_non_integer_vocab(bad_vocab):
+    with pytest.raises(TypeError, match="vocab_size must be int"):
+        BPETokenizer.train(TEXT, bad_vocab)
+
+
+@pytest.mark.parametrize("bad_verbose", [1, "true", None, 0])
+def test_bpe_train_rejects_non_bool_verbose(bad_verbose):
+    with pytest.raises(TypeError, match="expected bool for verbose"):
+        BPETokenizer.train(TEXT, 260, verbose=bad_verbose)
 
 
 def test_char_tokenizer_unchanged():
@@ -149,6 +176,95 @@ def test_tokenizer_decode_accepts_tuples():
     assert char_tok.decode((0, 1, 2)) == "abc"
     bpe_tok = BPETokenizer.train("abc", 256)
     assert bpe_tok.decode(tuple(bpe_tok.encode("abc"))) == "abc"
+
+
+def test_streaming_decoder_alias():
+    assert StreamingDecoder is StreamDecoder
+
+
+@pytest.mark.parametrize("bad_callable", ["str", 123, None, [1, 2]])
+def test_stream_decoder_init_rejects_non_callable(bad_callable):
+    with pytest.raises(TypeError, match="expected callable for to_bytes"):
+        StreamDecoder(bad_callable)
+
+
+@pytest.mark.parametrize("bad_vocab", ["64", 64.5, True, False])
+def test_stream_decoder_init_rejects_non_int_vocab_size(bad_vocab):
+    with pytest.raises(TypeError, match="vocab_size must be int"):
+        StreamDecoder(lambda i: bytes([i]), vocab_size=bad_vocab)
+
+
+def test_stream_decoder_init_rejects_negative_vocab_size():
+    with pytest.raises(ValueError, match="vocab_size must be non-negative"):
+        StreamDecoder(lambda i: bytes([i]), vocab_size=-1)
+
+
+@pytest.mark.parametrize("bad_id", ["0", 1.5, None, True, False, [0]])
+def test_stream_decoder_push_rejects_non_int_id(bad_id):
+    dec = StreamDecoder(lambda i: bytes([i]), vocab_size=256)
+    with pytest.raises(TypeError, match="token id must be int"):
+        dec.push(bad_id)
+
+
+@pytest.mark.parametrize("bad_id", [-1, -10, 256, 300])
+def test_stream_decoder_push_rejects_out_of_range_with_vocab(bad_id):
+    dec = StreamDecoder(lambda i: bytes([i]), vocab_size=256)
+    with pytest.raises(ValueError, match="out of range"):
+        dec.push(bad_id)
+
+
+def test_stream_decoder_push_rejects_negative_id_without_vocab():
+    dec = StreamDecoder(lambda i: bytes([i]))
+    with pytest.raises(ValueError, match="token id must be non-negative"):
+        dec.push(-1)
+
+
+def test_stream_decoder_push_rejects_non_bytes_return():
+    dec = StreamDecoder(lambda i: "not bytes")
+    with pytest.raises(TypeError, match="to_bytes must return bytes"):
+        dec.push(0)
+
+
+def test_stream_decoder_incremental_utf8():
+    # '日' is 3 bytes in UTF-8: 0xe6, 0x97, 0xa5
+    dec = StreamDecoder(lambda i: bytes([i]))
+    assert dec.push(0xE6) == ""
+    assert dec.push(0x97) == ""
+    assert dec.push(0xA5) == "日"
+    assert dec.flush() == ""
+
+    # Truncated sequence leaves a replacement character on flush
+    dec = StreamDecoder(lambda i: bytes([i]))
+    assert dec.push(0xE6) == ""
+    assert dec.flush() == "\ufffd"
+
+
+def test_char_tokenizer_decoder_validation():
+    tok = CharTokenizer.from_text("abc")
+    dec = tok.decoder()
+    assert dec.push(0) == "a"
+    assert dec.push(1) == "b"
+    assert dec.flush() == ""
+    with pytest.raises(TypeError, match="token id must be int"):
+        dec.push("a")
+    with pytest.raises(ValueError, match="out of range"):
+        dec.push(-1)
+    with pytest.raises(ValueError, match="out of range"):
+        dec.push(3)
+
+
+def test_bpe_tokenizer_decoder_validation():
+    tok = BPETokenizer.train(TEXT, 260)
+    dec = tok.decoder()
+    ids = tok.encode("First")
+    streamed = "".join(dec.push(i) for i in ids) + dec.flush()
+    assert streamed == "First"
+    with pytest.raises(TypeError, match="token id must be int"):
+        dec.push(True)
+    with pytest.raises(ValueError, match="out of range"):
+        dec.push(-1)
+    with pytest.raises(ValueError, match="out of range"):
+        dec.push(260)
 
 
 def test_load_tokenizer_from_state():

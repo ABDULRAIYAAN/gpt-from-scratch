@@ -25,15 +25,36 @@ class StreamDecoder:
     are exactly tokenizer.decode(ids).
     """
 
-    def __init__(self, to_bytes):
+    def __init__(self, to_bytes, vocab_size: int | None = None):
+        if not callable(to_bytes):
+            raise TypeError(f"expected callable for to_bytes, got {type(to_bytes).__name__}")
+        if vocab_size is not None:
+            if not isinstance(vocab_size, int) or isinstance(vocab_size, bool):
+                raise TypeError(f"vocab_size must be int, got {type(vocab_size).__name__}")
+            if vocab_size < 0:
+                raise ValueError(f"vocab_size must be non-negative, got {vocab_size}")
         self._to_bytes = to_bytes  # id -> the bytes of that token
+        self.vocab_size = vocab_size
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def push(self, i: int) -> str:
-        return self._utf8.decode(self._to_bytes(i))
+        if not isinstance(i, int) or isinstance(i, bool):
+            raise TypeError(f"token id must be int, got {type(i).__name__}")
+        if self.vocab_size is not None:
+            if i < 0 or i >= self.vocab_size:
+                raise ValueError(f"token id {i} out of range [0, {self.vocab_size})")
+        elif i < 0:
+            raise ValueError(f"token id must be non-negative, got {i}")
+        raw = self._to_bytes(i)
+        if not isinstance(raw, (bytes, bytearray)):
+            raise TypeError(f"to_bytes must return bytes, got {type(raw).__name__}")
+        return self._utf8.decode(raw)
 
     def flush(self) -> str:
         return self._utf8.decode(b"", final=True)
+
+
+StreamingDecoder = StreamDecoder
 
 
 def _validate_token_ids(ids: list[int], vocab_size: int) -> None:
@@ -74,7 +95,7 @@ class CharTokenizer:
 
     def decoder(self) -> StreamDecoder:
         # Every id is a whole character, so nothing is ever held back.
-        return StreamDecoder(lambda i: self.itos[i].encode("utf-8"))
+        return StreamDecoder(lambda i: self.itos[i].encode("utf-8"), vocab_size=self.vocab_size)
 
     def state(self) -> dict:
         return {"type": "char", "chars": self.chars}
@@ -115,8 +136,14 @@ class BPETokenizer:
 
     @classmethod
     def train(cls, text: str, vocab_size: int, verbose: bool = False) -> "BPETokenizer":
+        if not isinstance(text, str):
+            raise TypeError(f"expected str for text, got {type(text).__name__}")
+        if not isinstance(vocab_size, int) or isinstance(vocab_size, bool):
+            raise TypeError(f"vocab_size must be int, got {type(vocab_size).__name__}")
         if vocab_size < 256:
-            raise ValueError("vocab_size must be at least 256 (one token per byte)")
+            raise ValueError(f"vocab_size must be at least 256 (one token per byte), got {vocab_size}")
+        if not isinstance(verbose, bool):
+            raise TypeError(f"expected bool for verbose, got {type(verbose).__name__}")
         # Every distinct chunk only needs to be processed once, weighted by how often it occurs.
         chunk_counts = Counter(CHUNK_PATTERN.findall(text))
         words = [[list(chunk.encode("utf-8")), n] for chunk, n in chunk_counts.items()]
@@ -174,7 +201,7 @@ class BPETokenizer:
     def decoder(self) -> StreamDecoder:
         # A token can be part of a multi-byte character (an emoji is 4 bytes, and its bytes
         # may land in different tokens), so unfinished bytes are held back until the rest arrive.
-        return StreamDecoder(lambda i: self.vocab[i])
+        return StreamDecoder(lambda i: self.vocab[i], vocab_size=self.vocab_size)
 
     def state(self) -> dict:
         return {"type": "bpe", "merges": [list(m) for m in self.merges]}

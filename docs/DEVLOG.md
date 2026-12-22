@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-23: Validate inputs to StreamDecoder and BPETokenizer.train
+
+Previously, invalid inputs to BPETokenizer.train or StreamDecoder failed with obscure internal errors. Passing a non-string or non-integer vocab size to BPETokenizer.train raised deep errors inside regex findall or the range loop, while StreamDecoder accepted non-callable arguments, non-integer token IDs, and out-of-range IDs. For BPE decoders in particular, passing a negative ID would silently wrap around in Python's vocabulary list rather than alerting the caller.
+
+I added upfront type and bounds validation to BPETokenizer.train and StreamDecoder. BPETokenizer.train now verifies that text is a str, vocab_size is an integer of at least 256, and verbose is a bool. StreamDecoder verifies that to_bytes is callable and can take an optional vocab_size. In push(i), it checks that i is an integer (specifically excluding bool) and within [0, vocab_size) if specified, or non-negative otherwise, and confirms that to_bytes returns bytes. I also added StreamingDecoder as an alias to StreamDecoder, and passed vocab_size from both CharTokenizer.decoder() and BPETokenizer.decoder().
+
+Unit tests in tests/test_tokenizer.py now cover all the new rejection cases: non-string text, invalid or sub-256 vocabulary sizes, non-callable to_bytes, invalid ID types, and out-of-range token IDs on both raw decoders and tokenizer instances.
+
 ## 2026-12-22: Which kinds of character use the long context
 
 **Why.** Yesterday's `--by-class` table showed word starts are where the bits go, and I left myself the question of whether they would get better with more context. `--by-context` and `--by-class` each answered half of that, but on their own neither could say which kind of character the far end of the 64-character window actually helps.
