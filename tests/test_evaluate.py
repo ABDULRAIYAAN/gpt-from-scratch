@@ -9,9 +9,10 @@ from torch.nn import functional as F
 
 from data import DEFAULT_PATH, split_text
 from bigram import count_table, score
-from evaluate import (CHAR_CLASSES, bigram_by_char_class, char_classes, check_window, class_rows, context_buckets,
-                      evaluate_text, load_checkpoint, loss_by_char_class, loss_by_char_context, loss_by_context,
-                      nll_by_context, per_target_nll, token_char_counts, total_nll)
+from evaluate import (CHAR_CLASSES, bigram_by_char_class, char_classes, check_window, class_context_rows, class_rows,
+                      context_buckets, evaluate_text, load_checkpoint, loss_by_char_class, loss_by_char_context,
+                      loss_by_class_and_context, loss_by_context, nll_by_context, per_target_nll, token_char_counts,
+                      total_nll)
 from model import GPT, GPTConfig
 from tokenizer import BPETokenizer, CharTokenizer
 
@@ -581,6 +582,105 @@ def test_by_class_on_the_command_line(tmp_path):
         assert res.returncode == 2 and "Traceback" not in res.stderr and "--by-class" in res.stderr
 
 
+# ---- kind of character crossed with context length (--by-class --by-context) ----
+
+
+def random_class_context(text, T=8, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    nll = torch.rand(len(text) - 1, generator=g, dtype=torch.float64) * 3
+    context = torch.randint(1, T + 1, (len(text) - 1,), generator=g)
+    return nll, context
+
+
+def test_class_context_rows_add_up_to_both_breakdowns():
+    text = SPEECH
+    nll, context = random_class_context(text)
+    cells = class_context_rows(nll, context, text)
+    assert all(c["chars"] > 0 for c in cells)
+    # Each kind of character's cells average back to its class_rows row ...
+    for r in class_rows(nll, text):
+        mine = [c for c in cells if c["class"] == r["class"]]
+        assert sum(c["chars"] for c in mine) == r["chars"]
+        assert sum(c["bits_per_char"] * c["chars"] for c in mine) / r["chars"] == pytest.approx(r["bits_per_char"])
+    # ... and the "all" cells are the plain context buckets, covering every target once.
+    every = [c for c in cells if c["class"] == "all"]
+    assert [c["context"] for c in every] == context_buckets(8)
+    assert sum(c["chars"] for c in every) == len(text) - 1
+    for c in every:
+        lo, hi = c["context"]
+        mask = (context >= lo) & (context <= hi)
+        assert c["chars"] == int(mask.sum())
+        assert c["bits_per_char"] == pytest.approx(nll[mask].mean().item() / math.log(2))
+        assert c["stderr"] == pytest.approx((nll[mask] / math.log(2)).std().item() / math.sqrt(c["chars"]))
+    with pytest.raises(ValueError, match="one value per character"):
+        class_context_rows(nll[:-1], context[:-1], text)
+    with pytest.raises(ValueError, match="one value per character"):
+        class_context_rows(nll, context[:-1], text)
+
+
+def test_class_context_rows_put_each_target_in_its_own_cell():
+    # Charge every target a known number of bits from its class and its context bucket.
+    text = "ROMEO:\nI'll go; 'tis well-a-day. " * 6
+    target_class = char_classes(text)[1:]
+    context = (torch.arange(len(text) - 1) % 8) + 1                    # 1..8, as back-to-back windows give
+    bucket = torch.tensor([next(i for i, (lo, hi) in enumerate(context_buckets(8)) if lo <= c <= hi)
+                           for c in context.tolist()])
+    nll = ((target_class + 1) + 10 * bucket).double() * math.log(2)
+    for c in class_context_rows(nll, context, text):
+        if c["class"] == "all":
+            continue
+        b = context_buckets(8).index(c["context"])
+        assert c["bits_per_char"] == pytest.approx(CHAR_CLASSES.index(c["class"]) + 1 + 10 * b)
+        assert c["chars"] == int(((target_class == CHAR_CLASSES.index(c["class"])) & (bucket == b)).sum())
+        assert c["chars"] == 1 and math.isnan(c["stderr"]) or c["stderr"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("stride", [None, 3])
+def test_loss_by_class_and_context_matches_the_two_breakdowns(stride):
+    tok = CharTokenizer.from_text(SPEECH)
+    torch.manual_seed(3)
+    model = GPT(GPTConfig(**{**vars(TINY), "vocab_size": tok.vocab_size})).train()
+    cells = loss_by_class_and_context(model, tok, SPEECH, stride=stride)
+    assert model.training  # left in the mode it was given
+    for r in loss_by_char_class(model, tok, SPEECH, stride=stride):
+        mine = [c for c in cells if c["class"] == r["class"]]
+        assert sum(c["bits_per_char"] * c["chars"] for c in mine) / r["chars"] == pytest.approx(r["bits_per_char"])
+    every = {c["context"]: c for c in cells if c["class"] == "all"}
+    for b in loss_by_context(model, tok, SPEECH, stride=stride):
+        assert every[b["context"]]["chars"] == b["targets"]
+        assert every[b["context"]]["bits_per_char"] == pytest.approx(b["bits_per_token"])
+    bpe_model, bpe_tok = tiny_bpe(SPEECH)
+    with pytest.raises(ValueError, match="character-level"):
+        loss_by_class_and_context(bpe_model, bpe_tok, SPEECH)
+
+
+def test_by_class_and_by_context_together_on_the_command_line(tmp_path):
+    text = SPEECH * 3
+    data = tmp_path / "speech.txt"
+    data.write_text(text, encoding="utf-8")
+    _, val_text = split_text(text)
+    tok = CharTokenizer.from_text(text)
+    torch.manual_seed(4)
+    model = GPT(GPTConfig(**{**vars(TINY), "vocab_size": tok.vocab_size})).eval()
+    path = tmp_path / "char.pt"
+    torch.save({"model": model.state_dict(), "model_config": vars(model.config), "tokenizer": tok.state()}, path)
+    cmd = [sys.executable, os.path.join(ROOT, "evaluate.py"), str(path), "--data", str(data), "--device", "cpu",
+           "--by-class"]
+    alone = subprocess.run(cmd, capture_output=True, text=True, check=True, cwd=ROOT).stdout
+    assert "by kind of character and context length" not in alone  # only when both are asked for
+    for unit in ("tokens", "chars"):  # the same thing for a character model
+        out = subprocess.run(cmd + ["--by-context", unit], capture_output=True, text=True, check=True,
+                             cwd=ROOT).stdout
+        assert "by kind of character and context length" in out
+        cells = loss_by_class_and_context(model, tok, val_text)
+        assert "| Character | 1 | 2 | 3-4 | 5-8 |" in out
+        for name in (*CHAR_CLASSES, "all"):
+            row = [c for c in cells if c["class"] == name]
+            if len({c["context"] for c in row}) == 4:  # a row with every bucket filled prints in full
+                assert f"| {name} | " + " | ".join(f"{c['bits_per_char']:.3f}" for c in row) + " |" in out
+                assert f"| {name} | " + " | ".join(f"{c['chars']:,}" for c in row) + " | " in out
+
+
 @pytest.mark.skipif(not (os.path.exists(ROPE) and os.path.exists(CKPT) and os.path.exists(DEFAULT_PATH)),
                     reason="trained checkpoints or dataset not present")
 def test_by_class_numbers_in_the_readme():
@@ -604,3 +704,24 @@ def test_by_class_numbers_in_the_readme():
     # Every kind of character is easier for both GPTs than for the best bigram.
     for c in CHAR_CLASSES:
         assert bpc["rope"][c] < bpc["learned"][c] < bpc["bigram"][c]
+
+
+@pytest.mark.skipif(not (os.path.exists(ROPE) and os.path.exists(CKPT) and os.path.exists(DEFAULT_PATH)),
+                    reason="trained checkpoints or dataset not present")
+def test_class_and_context_numbers_in_the_readme():
+    with open(DEFAULT_PATH, encoding="utf-8") as f:
+        _, val_text = split_text(f.read())
+    bpc = {}
+    for name, path in [("learned", CKPT), ("rope", ROPE)]:
+        model, tok = load_checkpoint(path, "cpu")
+        bpc[name] = {(c["class"], c["context"]): round(c["bits_per_char"], 3)
+                     for c in loss_by_class_and_context(model, tok, val_text)}
+    # Newlines keep getting easier across the whole window ...
+    assert bpc["rope"]["newline", (9, 16)] == 1.148 and bpc["rope"]["newline", (33, 64)] == 0.750
+    assert bpc["learned"]["newline", (9, 16)] == 1.155 and bpc["learned"]["newline", (33, 64)] == 0.795
+    # ... while lowercase word starts stay within 0.01 bits from 9-16 characters of context on.
+    for name in ("learned", "rope"):
+        starts = [bpc[name]["word start, lowercase", s] for s in [(9, 16), (17, 32), (33, 64)]]
+        assert max(starts) - min(starts) < 0.03 and abs(starts[0] - starts[-1]) <= 0.01
+    # The "all" row is the README's --by-context table for the learned checkpoint.
+    assert [bpc["learned"]["all", s] for s in context_buckets(64)] == [3.662, 3.025, 2.602, 2.393, 2.331, 2.265, 2.267]

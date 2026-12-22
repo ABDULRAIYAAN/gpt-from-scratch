@@ -1,5 +1,27 @@
 # Devlog
 
+## 2026-12-22: Which kinds of character use the long context
+
+**Why.** Yesterday's `--by-class` table showed word starts are where the bits go, and I left myself the question of whether they would get better with more context. `--by-context` and `--by-class` each answered half of that, but on their own neither could say which kind of character the far end of the 64-character window actually helps.
+
+**What changed.** `evaluate.py --by-class --by-context` now crosses the two. New `class_context_rows` takes the per-target nats and context lengths from `per_target_nll` and puts every target in a cell for its kind of character and its power-of-two bucket of context, with the cell's count and standard error; `loss_by_class_and_context` runs it on a checkpoint. The command prints one table per checkpoint with a row per kind of character plus an "all" row, then a table of cell counts with the largest standard error in each row, because the short-context cells are small (61-98 examples for capitals, newlines and punctuation at 1-2 characters of context). Each kind's cells average back to its `--by-class` row and the "all" row is exactly the `--by-context` table. Like `--by-class`, it only takes character checkpoints.
+
+**The numbers.** Because the one-pass table is noisy at short context, I also scored the main model once per window with `--window N --stride 1`, so every prediction sees exactly N characters (`results/class_context_eval.txt`). Bits per character on the full validation split:
+
+| Context (chars) | 1 | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|---|
+| Word start, lowercase | 4.346 | 4.021 | 3.990 | 3.977 | 3.978 |
+| Inside a word, lowercase | 3.643 | 1.816 | 1.801 | 1.799 | 1.801 |
+| Space | 1.789 | 0.685 | 0.640 | 0.597 | 0.581 |
+| Newline | 1.742 | 1.167 | 1.090 | 0.838 | 0.730 |
+| All | 3.626 | 2.218 | 2.188 | 2.167 | 2.161 |
+
+So the answer to yesterday's question is no, not with this model: word starts gain only 0.04 bits after the first 8 characters, and spelling is done by then too. What the rest of the window buys is mostly knowing when to stop. Newlines go from 1.09 bits at 16 characters to 0.73 at 64, I think because the model needs to see the start of the line to know when a line of verse is long enough. Of the 0.027 bits per character gained between 16 and 64 characters, 54% comes from newlines, which are only 4% of the characters, 33% from spaces and 8% from word starts. The one-pass crossed table shows the same pattern on the learned-position checkpoint too (newlines 1.155 at 9-16 characters, 0.795 at 33-64). The 16-character stride-1 run took 50 seconds on the 2-core CPU; longer windows take longer.
+
+**Tests.** Five new tests in `tests/test_evaluate.py`: cells add back up to `class_rows` and to the plain context buckets, with the right counts and standard errors, and mismatched lengths are refused; a target charged a known number of bits for its class and bucket lands in exactly that cell; on a small model the cells match `loss_by_char_class` and `loss_by_context`, with and without `--stride`, refuse BPE and leave the model's mode alone; the command line prints the crossed tables only when both flags are given, for `--by-context` and `--by-context chars`; and the README's numbers are what the committed checkpoints give.
+
+**Next.** Whether a bigger model picks word starts better is still open, but it needs a longer training run than fits on this CPU. A cheaper next step would be splitting newlines by where they fall (after a speaker name, inside a speech, before a blank line) to check the line-length explanation.
+
 ## 2026-12-22: Validating model configurations early
 
 Model configurations previously allowed invalid settings like negative dimensions, zero sequence lengths, non-divisible embedding and head counts, or out-of-range dropout rates to pass silently through initialization, only to fail later during tensor operations or layer construction with obscure errors.

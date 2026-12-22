@@ -21,6 +21,7 @@ Usage:
     python evaluate.py --window 32 --stride 1 a.pt b.pt       # the same 32 tokens of context for both
     python evaluate.py --kv-cache                             # score it the way cached generation reads text
     python evaluate.py --by-class ckpt.pt rope.pt             # bits per character by kind of character
+    python evaluate.py ckpt.pt rope.pt --by-class --by-context # ... and by context length, crossed
 """
 
 import argparse
@@ -384,6 +385,55 @@ def loss_by_char_class(model: GPT, tok, text: str, stride: int | None = None, ba
     return class_rows(nll, text)
 
 
+def class_context_rows(nll: torch.Tensor, context: torch.Tensor, text: str) -> list[dict]:
+    """Group per-character nats by kind of character AND by how much context it was predicted from.
+
+    nll and context are (len(text)-1,), as per_target_nll returns them for a character model:
+    entry j-1 is the nats spent on text[j] and how many characters before it the model could
+    see. Each row is one cell of a (kind of character) x (context bucket) table: the class (or
+    "all" for every character together), the context range in characters (context_buckets),
+    the number of characters in the cell, their bits per character and its standard error.
+    Empty cells are left out. A class's cells add back up to its class_rows row, and the
+    "all" cells to loss_by_context's buckets.
+    """
+    if len(nll) != len(text) - 1 or len(context) != len(nll):
+        raise ValueError(f"expected one value per character after the first ({len(text) - 1}), "
+                         f"got {len(nll)} losses and {len(context)} context lengths")
+    target_class = char_classes(text)[1:]                     # (N-1,)
+    bits = nll.double() / math.log(2)                          # (N-1,) bits per target
+    top = 1 << (int(context.max()) - 1).bit_length() if len(context) else 1  # power of two, as in loss_by_char_context
+    rows = []
+    for k, name in [*enumerate(CHAR_CLASSES), (None, "all")]:
+        in_class = torch.ones_like(target_class, dtype=torch.bool) if k is None else target_class == k
+        for lo, hi in context_buckets(top):
+            mask = in_class & (context >= lo) & (context <= hi)  # (N-1,)
+            n = int(mask.sum())
+            if n == 0:
+                continue
+            cell = bits[mask]
+            stderr = (cell.std() / math.sqrt(n)).item() if n > 1 else float("nan")
+            rows.append({"class": name, "context": (lo, hi), "chars": n,
+                         "bits_per_char": cell.mean().item(), "stderr": stderr})
+    return rows
+
+
+def loss_by_class_and_context(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                              window: int | None = None) -> list[dict]:
+    """Score text with a character model and split bits per character by kind of character and context.
+
+    The two breakdowns of --by-class and --by-context crossed: does a kind of character get
+    easier as the model sees more of the text before it? Uses exactly the windows of
+    total_nll, so each class's cells average back to loss_by_char_class and the "all" cells
+    to loss_by_context. Character checkpoints only, for the same reason as loss_by_char_class.
+    """
+    if not isinstance(tok, CharTokenizer):
+        raise ValueError("loss by kind of character needs a character-level checkpoint: a BPE token "
+                         "covers several kinds of character at once")
+    ids = torch.tensor(tok.encode(text), dtype=torch.long)
+    nll, context = per_target_nll(model, ids, stride, batch_size, window)  # (N-1,), (N-1,)
+    return class_context_rows(nll, context, text)
+
+
 def bigram_by_char_class(tok: CharTokenizer, train_text: str, text: str, alpha: float = 1.0) -> list[dict]:
     """The same breakdown for the best bigram counted from train_text (bigram.count_table).
 
@@ -423,7 +473,8 @@ def main():
     p.add_argument("--by-class", action="store_true",
                    help="also break each character checkpoint's bits per character down by the kind of character "
                         "predicted (word starts, the rest of words, capitals, spaces, newlines, punctuation), "
-                        "next to the best bigram counted from the training text")
+                        "next to the best bigram counted from the training text; with --by-context as well, "
+                        "also crosses the two: bits per character for each kind of character at each context length")
     args = p.parse_args()
     if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class):
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
@@ -433,7 +484,7 @@ def main():
     train_text, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     print(f"validation split: {len(val_text):,} characters\n")
 
-    rows, breakdowns, by_class = [], [], []
+    rows, breakdowns, by_class, crossed = [], [], [], []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
         try:
@@ -452,6 +503,8 @@ def main():
                                                                window)))
         if args.by_class:
             by_class.append((path, tok, loss_by_char_class(model, tok, val_text, args.stride, args.batch_size, window)))
+        if args.by_class and args.by_context:
+            crossed.append((path, loss_by_class_and_context(model, tok, val_text, args.stride, args.batch_size, window)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
         context = window * r["chars_per_token"]
         rows.append(
@@ -514,6 +567,30 @@ def main():
         for i, b in enumerate(bigram):
             cells = [f"{b['bits_per_char']:.3f}"] + [f"{classes[i]['bits_per_char']:.3f}" for _, _, classes in by_class]
             print(f"| {b['class']} | {b['share']:.1%} | " + " | ".join(cells) + " |")
+
+    for path, cells in crossed:
+        # Pivot the cells into one row per kind of character and one column per context bucket.
+        spans = sorted({c["context"] for c in cells})
+        grid = {(c["class"], c["context"]): c for c in cells}
+        header = "| Character | " + " | ".join(span({"context": s}) for s in spans) + " |"
+        rule = "|---|" + "---|" * len(spans)
+        print(f"\n`{path}` bits per character by kind of character and context length (chars the prediction "
+              "could see):\n")
+        print(header)
+        print(rule)
+        for name in (*CHAR_CLASSES, "all"):
+            if any((name, s) in grid for s in spans):
+                print(f"| {name} | " + " | ".join(f"{grid[name, s]['bits_per_char']:.3f}" if (name, s) in grid else ""
+                                                  for s in spans) + " |")
+        print("\nCharacters in each cell, and the largest standard error of a cell in the row (bits per character):\n")
+        print(header + " Largest s.e. |")
+        print(rule + "---|")
+        for name in (*CHAR_CLASSES, "all"):
+            row = [grid.get((name, s)) for s in spans]
+            if not any(row):
+                continue
+            worst = max((c["stderr"] for c in row if c and not math.isnan(c["stderr"])), default=float("nan"))
+            print(f"| {name} | " + " | ".join(f"{c['chars']:,}" if c else "" for c in row) + f" | {worst:.3f} |")
 
 if __name__ == "__main__":
     main()
