@@ -1,5 +1,28 @@
 # Devlog
 
+## 2026-12-23: Where the newlines fall, and how the model decides a line is done
+
+**Why.** Yesterday's crossed table said newlines are 54% of what the model gains from 16 to 64 characters of context, and I guessed that was because it has to see where a line began to know when a line of verse is long enough. That was only a guess. I wanted to check it by splitting the newlines by where they fall and asking whether a line's newline gets cheaper exactly when its start comes into view.
+
+**What changed.** New `evaluate.py --by-newline`. `newline_kinds` labels every newline as one of four kinds: after a speaker's name, the end of a line when the speech goes on, the end of a speech, or a blank line. A line ending in ":" only counts as a name if a blank line comes before it, because 161 lines of verse in the validation split also end in a colon. It also records where each line began. `newline_rows` gives each kind's bits per character, split by whether the prediction's context reached back to the newline before its line, and `line_end_rows` groups the line-ending newlines by line length in 8-character buckets. Both read the per-target nats from `per_target_nll`, so they use the same windows as the main score and work with `--stride` and `--window`. Character checkpoints only, like `--by-class`.
+
+**The numbers.** On the default score, the main model's "all newlines" row is 0.925 bits, the same as the newline row of `--by-class`. The newline after a name costs 0.015 bits, the end of a speech 0.419 (97.5% of last lines end in `.`, `?` or `!`, against 15.2% of the other lines), and the lines that go on 1.906. Those lines are 37% of the newlines and 77% of the newline bits. The real test was scoring the same newlines with `--window N --stride 1` at 16, 32 and 64 characters (`results/newline_eval.txt`):
+
+| Line length | Line ends | 16 chars | 32 chars | 64 chars |
+|---|---|---|---|---|
+| 1-24 | 380 | 1.283 | 1.822 | 1.777 |
+| 33-40 | 685 | 1.516 | 0.880 | 1.115 |
+| 41-56 | 1,323 | 1.986 | 1.239 | 0.792 |
+| All | 2,597 | 1.658 | 1.235 | 1.074 |
+
+So the guess was half right. The model does keep track of how long the line is. Lines of up to 24 characters can be seen whole at 32 and at 64, and they barely change between the two (by 0.05 bits at most per bucket). Lines of 41-56 characters only come into view at 64, and their newlines drop from 1.239 to 0.792 bits. But seeing the start doesn't just help. Lines of 33-40 characters also come into view at 64 and get dearer, and lines of 17-32 go from 0.69 to 1.48 bits when the window goes from 16 to 32 and their start comes into view. I think the model has learned how long a line usually is (41-48 characters is the commonest length), so once it can tell a line is still short, it bets against ending it. Seeing more of a line without its start also helps: lines of 33-56 are out of view at both 16 and 32, but their newlines get 0.6-0.9 bits cheaper at 32, because 32 characters with no newline already says the line is at least that long. Most lines are long ones, so overall it pays off.
+
+The 32- and 64-character runs took 102 and 239 seconds on the 2-core CPU. The 16-character one took 645 seconds, but only because the test suite was running at the same time.
+
+**Tests.** New `tests/test_newlines.py` with 13 tests: the four kinds on a small excerpt (including a line of verse ending in a colon, a name at the very start and after a leading blank line, and a newline at the very end), with every line's start; the kinds and both sides of the split add back up, and "all newlines" matches `class_rows`; "in view" agrees with looking for the newline in the context text itself, for random contexts; line ends land in the bucket for their line length; `loss_by_newline` matches `loss_by_char_class` with and without `--stride`, leaves the model's mode alone and refuses BPE; with an 8-character window and stride 1, short lines are always in view and long ones never; the command line prints the tables and refuses BPE and `--kv-cache` with a clear error; and the README's numbers are what `checkpoints/rope.pt` gives.
+
+**Next.** Whether the model is just counting characters or counting syllables or stresses (iambic pentameter is ten syllables, not a fixed number of letters) is the obvious follow-up. Grouping line ends by syllable count instead of character count would tell them apart.
+
 ## 2026-12-23: Validate inputs to StreamDecoder and BPETokenizer.train
 
 Previously, invalid inputs to BPETokenizer.train or StreamDecoder failed with obscure internal errors. Passing a non-string or non-integer vocab size to BPETokenizer.train raised deep errors inside regex findall or the range loop, while StreamDecoder accepted non-callable arguments, non-integer token IDs, and out-of-range IDs. For BPE decoders in particular, passing a negative ID would silently wrap around in Python's vocabulary list rather than alerting the caller.

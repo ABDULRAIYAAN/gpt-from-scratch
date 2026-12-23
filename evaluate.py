@@ -22,6 +22,7 @@ Usage:
     python evaluate.py --kv-cache                             # score it the way cached generation reads text
     python evaluate.py --by-class ckpt.pt rope.pt             # bits per character by kind of character
     python evaluate.py ckpt.pt rope.pt --by-class --by-context # ... and by context length, crossed
+    python evaluate.py rope.pt --by-newline --window 32 --stride 1  # newlines by kind and by line length
 """
 
 import argparse
@@ -446,6 +447,143 @@ def bigram_by_char_class(tok: CharTokenizer, train_text: str, text: str, alpha: 
     return class_rows(nll, text)
 
 
+# Where a newline falls in the play, in the order --by-newline lists them. Tiny Shakespeare is
+# speeches of the form "\n\nNAME:\nline\nline\n\nNAME:\n...", so every newline is one of these.
+NEWLINE_KINDS = (
+    "after a speaker's name",
+    "end of a line, speech goes on",
+    "end of a speech",
+    "blank line",
+)
+LINE_ENDS = (1, 2)  # the NEWLINE_KINDS that end a line of a speech, where line length should matter
+
+
+def newline_kinds(text: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """Label every newline of text by where it falls, and find where its line began.
+
+    Returns two (len(text),) tensors. kinds[i] is the NEWLINE_KINDS index of text[i], or -1
+    if it isn't a newline. A newline right after another newline (or at the very start) is a
+    blank line. A line ending in ":" that follows a blank line (or starts the text) is a
+    speaker's name, so a line of verse that happens to end in a colon isn't one. Any other
+    line ends a speech if a blank line comes next, and otherwise the speech goes on.
+    prev[i] is the index of the newline before text[i]'s line, or -1 if the line starts the
+    text; the line holds i - prev[i] - 1 characters before its newline.
+    """
+    kinds = torch.full((len(text),), -1, dtype=torch.long)
+    prev = torch.full((len(text),), -1, dtype=torch.long)
+    last = -1                                   # index of the most recent newline
+    for i, ch in enumerate(text):
+        prev[i] = last
+        if ch != "\n":
+            continue
+        start = last + 1                        # first character of this newline's line
+        if i == start:
+            kinds[i] = 3                        # nothing on the line: a blank line
+        elif text[i - 1] == ":" and (start == 0 or kinds[last] == 3):
+            kinds[i] = 0                        # "NAME:" on its own line, after a blank line
+        elif i + 1 == len(text) or text[i + 1] == "\n":
+            kinds[i] = 2
+        else:
+            kinds[i] = 1
+        last = i
+    return kinds, prev
+
+
+def _newline_targets(nll: torch.Tensor, context: torch.Tensor, text: str):
+    """The newline targets of a character model's per_target_nll, with their kind, line length
+    and whether the start of their line was inside the context they were predicted from."""
+    if len(nll) != len(text) - 1 or len(context) != len(nll):
+        raise ValueError(f"expected one value per character after the first ({len(text) - 1}), "
+                         f"got {len(nll)} losses and {len(context)} context lengths")
+    kinds, prev = newline_kinds(text)                    # (len(text),), (len(text),)
+    j = torch.arange(1, len(text))                       # (N-1,) text index of each target
+    kind, p = kinds[1:], prev[1:]                        # (N-1,)
+    line_len = j - p - 1                                 # (N-1,) characters on the line before the target
+    # Target j was predicted from text[j-c : j]. It could see where its line began if that
+    # reaches back to the newline before the line, or to the start of the text for the first line.
+    in_view = (j - context) <= p.clamp(min=0)            # (N-1,)
+    bits = nll.double() / math.log(2)                    # (N-1,)
+    return kind, line_len, in_view, bits
+
+
+def _mean_and_stderr(x: torch.Tensor) -> tuple[float, float]:
+    n = len(x)
+    if n == 0:
+        return float("nan"), float("nan")
+    return x.mean().item(), (x.std() / math.sqrt(n)).item() if n > 1 else float("nan")
+
+
+def newline_rows(nll: torch.Tensor, context: torch.Tensor, text: str) -> list[dict]:
+    """Bits per character on newlines, split by NEWLINE_KINDS and by whether the line start was in view.
+
+    nll and context are (len(text)-1,), as per_target_nll returns them for a character model.
+    Each row is one kind of newline (then "all newlines"): how many there are, their share of
+    the newlines and of all the bits spent on the text, their bits per character with its
+    standard error, the average length of their lines, and the same bits split into the
+    predictions that could see back to the start of the line and those that couldn't (None
+    when a side is empty). The "all newlines" row is the "newline" row of --by-class.
+    """
+    kind, line_len, in_view, bits = _newline_targets(nll, context, text)
+    total_bits, n_newlines = bits.sum().item(), int((kind >= 0).sum())
+    rows = []
+    for k, name in [*enumerate(NEWLINE_KINDS), (None, "all newlines")]:
+        mask = kind >= 0 if k is None else kind == k
+        n = int(mask.sum())
+        if n == 0:
+            continue
+        mean, stderr = _mean_and_stderr(bits[mask])
+        row = {"kind": name, "count": n, "share": n / n_newlines, "bits_share": bits[mask].sum().item() / total_bits,
+               "bits_per_char": mean, "stderr": stderr, "line_length": line_len[mask].double().mean().item()}
+        for side, sel in (("in_view", mask & in_view), ("out_of_view", mask & ~in_view)):
+            m = int(sel.sum())
+            row[side] = {"count": m, "bits_per_char": bits[sel].mean().item()} if m else None
+        rows.append(row)
+    return rows
+
+
+def line_end_rows(nll: torch.Tensor, context: torch.Tensor, text: str, width: int = 8) -> list[dict]:
+    """Bits per character on the newlines that end a line of a speech, by how long the line is.
+
+    If the model decides where a line of verse ends by how long it already is, it has to see
+    back to where the line began. This groups the LINE_ENDS newlines by line length, in
+    buckets of `width` characters (1-8, 9-16, ...), and gives each bucket's count, bits per
+    character with standard error, and the share of its newlines whose line start was inside
+    the context. Scoring the same text with two --window sizes then shows whether a line's
+    newline gets cheaper exactly when its start comes into view.
+    """
+    kind, line_len, in_view, bits = _newline_targets(nll, context, text)
+    is_end = (kind == LINE_ENDS[0]) | (kind == LINE_ENDS[1])  # (N-1,)
+    if not is_end.any():
+        return []
+    rows = []
+    for lo in range(1, int(line_len[is_end].max()) + 1, width):
+        hi = lo + width - 1
+        mask = is_end & (line_len >= lo) & (line_len <= hi)
+        n = int(mask.sum())
+        if n == 0:
+            continue
+        mean, stderr = _mean_and_stderr(bits[mask])
+        rows.append({"length": (lo, hi), "count": n, "bits_per_char": mean, "stderr": stderr,
+                     "in_view": int((mask & in_view).sum()) / n})
+    return rows
+
+
+def loss_by_newline(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                    window: int | None = None) -> tuple[list[dict], list[dict]]:
+    """Score text with a character model and break the newlines down (newline_rows, line_end_rows).
+
+    Uses exactly the windows of total_nll, so "all newlines" matches the newline row of
+    loss_by_char_class. Character checkpoints only, since a BPE token can hold a newline and
+    the name or line after it.
+    """
+    if not isinstance(tok, CharTokenizer):
+        raise ValueError("loss by kind of newline needs a character-level checkpoint: a BPE token "
+                         "can hold a newline together with other characters")
+    ids = torch.tensor(tok.encode(text), dtype=torch.long)
+    nll, context = per_target_nll(model, ids, stride, batch_size, window)  # (N-1,), (N-1,)
+    return newline_rows(nll, context, text), line_end_rows(nll, context, text)
+
+
 def load_checkpoint(path: str, device: str):
     ckpt = torch.load(path, map_location=device)
     tok = load_tokenizer(ckpt)
@@ -475,16 +613,21 @@ def main():
                         "predicted (word starts, the rest of words, capitals, spaces, newlines, punctuation), "
                         "next to the best bigram counted from the training text; with --by-context as well, "
                         "also crosses the two: bits per character for each kind of character at each context length")
+    p.add_argument("--by-newline", action="store_true",
+                   help="also break each character checkpoint's newlines down by where they fall (after a speaker's "
+                        "name, inside a speech, at the end of a speech, blank lines), split by whether the prediction "
+                        "could see where the line began, and the line-ending newlines by line length")
     args = p.parse_args()
-    if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class):
+    if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class
+                          or args.by_newline):
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
-                "--stride, --window, --by-context or --by-class")
+                "--stride, --window, --by-context, --by-class or --by-newline")
 
     device = pick_device(args.device)
     train_text, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     print(f"validation split: {len(val_text):,} characters\n")
 
-    rows, breakdowns, by_class, crossed = [], [], [], []
+    rows, breakdowns, by_class, crossed, newlines = [], [], [], [], []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
         try:
@@ -495,6 +638,9 @@ def main():
         if args.by_class and not isinstance(tok, CharTokenizer):
             p.error(f"{path}: --by-class needs character-level checkpoints, since a BPE token covers "
                     "several kinds of character at once")
+        if args.by_newline and not isinstance(tok, CharTokenizer):
+            p.error(f"{path}: --by-newline needs character-level checkpoints, since a BPE token can hold "
+                    "a newline together with other characters")
         r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window, args.kv_cache)
         if args.by_context == "tokens":
             breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
@@ -505,6 +651,8 @@ def main():
             by_class.append((path, tok, loss_by_char_class(model, tok, val_text, args.stride, args.batch_size, window)))
         if args.by_class and args.by_context:
             crossed.append((path, loss_by_class_and_context(model, tok, val_text, args.stride, args.batch_size, window)))
+        if args.by_newline:
+            newlines.append((path, window, *loss_by_newline(model, tok, val_text, args.stride, args.batch_size, window)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
         context = window * r["chars_per_token"]
         rows.append(
@@ -591,6 +739,26 @@ def main():
                 continue
             worst = max((c["stderr"] for c in row if c and not math.isnan(c["stderr"])), default=float("nan"))
             print(f"| {name} | " + " | ".join(f"{c['chars']:,}" if c else "" for c in row) + f" | {worst:.3f} |")
+
+    def side(r):
+        return f"{r['bits_per_char']:.3f} ({r['count']:,})" if r else ""
+
+    for path, window, kinds, lengths in newlines:
+        print(f"\n`{path}` newlines by where they fall ({window}-character window; \"in view\" means the "
+              "prediction could see back to where the line began):\n")
+        print("| Newline | Count | Share of newlines | Share of all bits | Line length | Bits/char | s.e. "
+              "| Line start in view | Out of view |")
+        print("|---|---|---|---|---|---|---|---|---|")
+        for r in kinds:
+            print(f"| {r['kind']} | {r['count']:,} | {r['share']:.1%} | {r['bits_share']:.1%} | "
+                  f"{r['line_length']:.1f} | {r['bits_per_char']:.3f} | {r['stderr']:.3f} | "
+                  f"{side(r['in_view'])} | {side(r['out_of_view'])} |")
+        print(f"\n`{path}` newlines that end a line of a speech, by line length ({window}-character window):\n")
+        print("| Line length (chars) | Count | Bits/char | s.e. | Line start in view |")
+        print("|---|---|---|---|---|")
+        for r in lengths:
+            lo, hi = r["length"]
+            print(f"| {lo}-{hi} | {r['count']:,} | {r['bits_per_char']:.3f} | {r['stderr']:.3f} | {r['in_view']:.0%} |")
 
 if __name__ == "__main__":
     main()
