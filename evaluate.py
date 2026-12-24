@@ -23,10 +23,12 @@ Usage:
     python evaluate.py --by-class ckpt.pt rope.pt             # bits per character by kind of character
     python evaluate.py ckpt.pt rope.pt --by-class --by-context # ... and by context length, crossed
     python evaluate.py rope.pt --by-newline --window 32 --stride 1  # newlines by kind and by line length
+    python evaluate.py rope.pt --by-syllables --window 64 --stride 1  # line ends by syllables, length fixed
 """
 
 import argparse
 import math
+import re
 
 import torch
 from torch.nn import functional as F
@@ -584,6 +586,198 @@ def loss_by_newline(model: GPT, tok, text: str, stride: int | None = None, batch
     return newline_rows(nll, context, text), line_end_rows(nll, context, text)
 
 
+# A word for counting syllables: letters, with apostrophes inside ("lov'd", "o'er", "I'll").
+SYLLABLE_WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)*")
+VOWELS = "aeiouy"
+
+
+def word_syllables(word: str) -> int:
+    """Roughly how many syllables a word has, by spelling alone (no dictionary).
+
+    Start from the runs of vowels ("y" counts as one), so "morrow" is 2 and "beauty" 2. Then:
+    a final silent "e" is dropped ("time", "fire"), but not in "-le" after a consonant
+    ("little", "noble") or in "-ee"/"-ye" ("thee", "eye"), and so is the same "e" before
+    "-ly", "-ful", "-ness", "-ment" or "-less" ("lovely", "hopeful"); "-ed" and "-es" are
+    silent unless a t or d (for "-ed") or a hissing sound (for "-es") comes before them
+    ("walked" 1, "wanted" 2, "hopes" 1, "rises" 2), or they follow "-le" ("troubled" 2); and
+    a few vowel pairs that are spoken as two syllables are split ("being", "doing", "quiet",
+    "cruel", "Gremio", "Romeo", "Mantua"). An apostrophe marks a vowel the verse leaves out, so
+    "lov'd" is 1 and "o'er" 1. Every word has at least one syllable. It is a heuristic: it
+    gets compounds and odd spellings wrong ("wherefore" 3, "business" 3), and it counts every
+    syllable a modern reader would say, where the verse sometimes runs two together.
+    """
+    w = word.lower().replace("'", "")
+    n = len(re.findall(f"[{VOWELS}]+", w))
+    if n > 1 and w.endswith("e") and not w.endswith(("ee", "ye")) and not (
+            w.endswith("le") and len(w) > 2 and w[-3] not in VOWELS):
+        n -= 1                                                    # silent final e
+    if re.search(f"[{VOWELS}][^{VOWELS}]e(ly|ful|ness|ment|less)s?$", w):
+        n -= 1                                                    # the same e inside "lovely", "hopeful"
+    stem_le = len(w) > 4 and w[-3] == "l" and w[-4] not in VOWELS + "lrw"  # "troubl-ed", not "call-ed"
+    if n > 1 and len(w) > 3 and w[-3] not in VOWELS and not stem_le and (
+            (w.endswith("ed") and w[-3] not in "td") or (w.endswith("es") and w[-3] not in "sxzcg")):
+        n -= 1                                                    # silent -ed / -es
+    # Vowel pairs inside one run that are really two syllables: "ia"/"io" ("Gremio", "dial"),
+    # except after c, s or t and before n, u or l ("-tion", "-cious", "-cial", but "Lucentio"
+    # splits); "eo"/"eu", but not "eop" ("Romeo", not "people"); "ua"/"uo" and "uel"/"uet",
+    # but not after q or g, where the u is part of the consonant ("Mantua", "cruel", not
+    # "language"); a vowel before "-ing" ("being"); and "iet" ("quiet", "Juliet").
+    n += len(re.findall(r"(?<![cst])i[ao]|[cst]i[ao](?![nul])|e[ou](?!p)|(?<![qg])u[ao]|[aeiouy]ing|iet"
+                        r"|(?<![qg])ue[lt]", w))
+    return max(n, 1)
+
+
+def count_syllables(line: str) -> int:
+    """Rough syllables in a line of text: word_syllables summed over its words."""
+    return sum(word_syllables(w) for w in SYLLABLE_WORD.findall(line))
+
+
+def count_words(line: str) -> int:
+    return len(SYLLABLE_WORD.findall(line))
+
+
+# What --by-syllables groups the line ends by, besides their length in characters.
+LINE_FEATURES = {"syllables": count_syllables, "words": count_words}
+
+
+def prose_speeches(text: str) -> torch.Tensor:
+    """(len(text),) bool tensor: True for every character of a speech written in prose.
+
+    Verse in Tiny Shakespeare starts every line with a capital, while prose is broken wherever
+    the page ran out, so its lines often start in the middle of a sentence. A speech (the
+    text between blank lines, after its speaker's name) counts as prose if any of its lines
+    starts with a lowercase letter. A short prose speech whose lines all happen to start with
+    a capital is counted as verse. The newline that ends a speech's last line belongs to it.
+    """
+    out = torch.zeros(len(text), dtype=torch.bool)
+    pos = 0
+    for block in text.split("\n\n"):
+        lines = block.split("\n")
+        body = lines[1:] if lines[0].endswith(":") else lines     # leave out the speaker's name
+        if any(line[:1].islower() for line in body):
+            out[pos : pos + len(block) + 1] = True                  # the block and its last newline
+        pos += len(block) + 2
+    return out
+
+
+def line_feature_rows(nll: torch.Tensor, context: torch.Tensor, text: str, feature: str = "syllables",
+                      lo: int | None = None, hi: int | None = None, control: str | None = None,
+                      speeches: str | None = None) -> tuple[list[dict], int]:
+    """Bits on the newlines that end a line of a speech, by the line's syllables (or words),
+    compared with other lines of exactly the same length in characters and the same kind of end.
+
+    line_end_rows shows the model tracks how long a line is. Verse is measured in syllables,
+    not letters (iambic pentameter is ten), so the question is whether a newline gets cheaper
+    when the line has the "right" number of syllables even with its length in characters
+    fixed. Only the predictions that could see back to where their line began are used,
+    since the model can't count what it can't see; the second value returned is how many
+    LINE_ENDS newlines were left out because their line start was out of view.
+
+    Every kept newline gets a residual: its bits minus the average bits of the kept newlines
+    on lines of the same number of characters that end the same way (the speech goes on, or
+    it ends, which is far cheaper because last lines end in a full stop), and, if control
+    names another LINE_FEATURES count, with the same value of that too, so syllables can be
+    compared at a fixed number of words. If the model only counted characters, the residuals
+    would average to zero for every syllable count. speeches="verse" or "prose" keeps only
+    the line ends of that kind of speech (prose_speeches), since prose lines don't scan and
+    are broken wherever the page ran out. Lines in a group of one are dropped, since their
+    residual is zero by construction. Each row is one value of the feature (lo and below and hi and above are
+    pooled; by default the ends of the range seen): how many newlines, the average characters
+    and feature value of their lines, the newline's bits per character with standard error,
+    and the average residual with its standard error.
+    """
+    for name in (feature, control):
+        if name is not None and name not in LINE_FEATURES:
+            raise ValueError(f"feature and control must be one of {sorted(LINE_FEATURES)}, got {name!r}")
+    if control == feature:
+        raise ValueError(f"can't hold {feature!r} fixed while grouping by it")
+    if speeches not in (None, "verse", "prose"):
+        raise ValueError(f"speeches must be None, 'verse' or 'prose', got {speeches!r}")
+    kind, line_len, in_view, bits = _newline_targets(nll, context, text)  # (N-1,) each
+    is_end = (kind == LINE_ENDS[0]) | (kind == LINE_ENDS[1])               # (N-1,)
+    if speeches is not None:
+        prose = prose_speeches(text)[1:]                                   # (N-1,) by target
+        is_end = is_end & (prose if speeches == "prose" else ~prose)
+    keep = is_end & in_view
+    left_out = int((is_end & ~in_view).sum())
+    targets = keep.nonzero().flatten()                     # (M,) target t predicts the newline text[t+1]
+    if len(targets) == 0:
+        return [], left_out
+    _, prev = newline_kinds(text)
+    lines = [text[int(prev[t + 1]) + 1 : t + 1] for t in targets.tolist()]  # each line, without its newline
+    value = torch.tensor([LINE_FEATURES[feature](line) for line in lines])  # (M,)
+    length, b = line_len[targets], bits[targets]                             # (M,)
+
+    # Residual against the other newlines in the same group (a fixed effect per group): the
+    # same line length and kind of end, and the same value of the control feature if there is one.
+    key = length * 2 + (kind[targets] == LINE_ENDS[1]).long()                  # (M,) one id per (length, kind)
+    if control is not None:
+        other = torch.tensor([LINE_FEATURES[control](line) for line in lines])  # (M,)
+        key = key * (int(other.max()) + 1) + other                              # one id per (length, kind, other)
+    _, group = torch.unique(key, return_inverse=True)                          # (M,) group id
+    sums = torch.zeros(int(group.max()) + 1, dtype=torch.float64).index_add_(0, group, b)  # (G,)
+    sizes = torch.bincount(group)                                               # (G,)
+    shared = sizes[group] > 1                                                   # (M,)
+    resid = b - (sums / sizes)[group]                                           # (M,)
+
+    lo = int(value.min()) if lo is None else lo
+    hi = int(value.max()) if hi is None else hi
+    if lo > hi:
+        raise ValueError(f"lo ({lo}) must not be above hi ({hi})")
+    rows = []
+    for v in range(lo, hi + 1):
+        if v == lo and v == hi:
+            mask, label = torch.ones_like(shared), "any"
+        elif v == lo:
+            mask, label = value <= v, f"{v} or fewer" if v > int(value.min()) else str(v)
+        elif v == hi:
+            mask, label = value >= v, f"{v} or more" if v < int(value.max()) else str(v)
+        else:
+            mask, label = value == v, str(v)
+        mask = mask & shared
+        n = int(mask.sum())
+        if n == 0:
+            continue
+        mean, stderr = _mean_and_stderr(b[mask])
+        r_mean, r_stderr = _mean_and_stderr(resid[mask])
+        rows.append({feature: label, "count": n, "line_length": length[mask].double().mean().item(),
+                     "mean_" + feature: value[mask].double().mean().item(), "bits_per_char": mean,
+                     "stderr": stderr, "vs_same_length": r_mean, "vs_stderr": r_stderr})
+    return rows, left_out
+
+
+# The tables --by-syllables prints: (title, feature, control, speeches, lo, hi).
+SYLLABLE_TABLES = (
+    ("by syllables, against lines of the same length", "syllables", None, None, 7, 13),
+    ("by syllables, against lines of the same length and number of words", "syllables", "words", None, 7, 13),
+    ("by words, against lines of the same length and number of syllables", "words", "syllables", None, 4, 10),
+    ("by syllables, verse speeches only, against lines of the same length", "syllables", None, "verse", 7, 13),
+    ("by syllables, prose speeches only, against lines of the same length", "syllables", None, "prose", 7, 13),
+)
+
+
+def loss_by_syllables(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                      window: int | None = None) -> tuple[list[tuple[str, str, list[dict]]], int]:
+    """Score text with a character model and group its line-ending newlines by syllables and by
+    words (line_feature_rows), as the SYLLABLE_TABLES list them.
+
+    Returns [(title, feature, rows), ...] and how many line ends (of the first table, which
+    has them all) were left out because the start of their line was out of view. Character
+    checkpoints only, like --by-newline.
+    """
+    if not isinstance(tok, CharTokenizer):
+        raise ValueError("loss by syllables needs a character-level checkpoint: a BPE token "
+                         "can hold a newline together with other characters")
+    ids = torch.tensor(tok.encode(text), dtype=torch.long)
+    nll, context = per_target_nll(model, ids, stride, batch_size, window)  # (N-1,), (N-1,)
+    tables, left_out = [], None
+    for title, feature, control, speeches, lo, hi in SYLLABLE_TABLES:
+        rows, n = line_feature_rows(nll, context, text, feature, lo, hi, control, speeches)
+        left_out = n if left_out is None else left_out
+        tables.append((title, feature, rows))
+    return tables, left_out
+
+
 def load_checkpoint(path: str, device: str):
     ckpt = torch.load(path, map_location=device)
     tok = load_tokenizer(ckpt)
@@ -617,17 +811,21 @@ def main():
                    help="also break each character checkpoint's newlines down by where they fall (after a speaker's "
                         "name, inside a speech, at the end of a speech, blank lines), split by whether the prediction "
                         "could see where the line began, and the line-ending newlines by line length")
+    p.add_argument("--by-syllables", action="store_true",
+                   help="also group each character checkpoint's line-ending newlines by the line's syllables "
+                        "(counted from spelling) and words, against lines of the same length in characters; "
+                        "use --window 64 --stride 1 so every line start is in view")
     args = p.parse_args()
     if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class
-                          or args.by_newline):
+                          or args.by_newline or args.by_syllables):
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
-                "--stride, --window, --by-context, --by-class or --by-newline")
+                "--stride, --window, --by-context, --by-class, --by-newline or --by-syllables")
 
     device = pick_device(args.device)
     train_text, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     print(f"validation split: {len(val_text):,} characters\n")
 
-    rows, breakdowns, by_class, crossed, newlines = [], [], [], [], []
+    rows, breakdowns, by_class, crossed, newlines, syllables = [], [], [], [], [], []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
         try:
@@ -641,6 +839,9 @@ def main():
         if args.by_newline and not isinstance(tok, CharTokenizer):
             p.error(f"{path}: --by-newline needs character-level checkpoints, since a BPE token can hold "
                     "a newline together with other characters")
+        if args.by_syllables and not isinstance(tok, CharTokenizer):
+            p.error(f"{path}: --by-syllables needs character-level checkpoints, since a BPE token can hold "
+                    "a newline together with other characters")
         r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window, args.kv_cache)
         if args.by_context == "tokens":
             breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
@@ -653,6 +854,9 @@ def main():
             crossed.append((path, loss_by_class_and_context(model, tok, val_text, args.stride, args.batch_size, window)))
         if args.by_newline:
             newlines.append((path, window, *loss_by_newline(model, tok, val_text, args.stride, args.batch_size, window)))
+        if args.by_syllables:
+            syllables.append((path, window, *loss_by_syllables(model, tok, val_text, args.stride, args.batch_size,
+                                                               window)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
         context = window * r["chars_per_token"]
         rows.append(
@@ -759,6 +963,20 @@ def main():
         for r in lengths:
             lo, hi = r["length"]
             print(f"| {lo}-{hi} | {r['count']:,} | {r['bits_per_char']:.3f} | {r['stderr']:.3f} | {r['in_view']:.0%} |")
+
+    for path, window, tables, left_out in syllables:
+        print(f"\n`{path}` newlines that end a line of a speech, by the line's syllables and words "
+              f"({window}-character window; {left_out:,} line ends left out because their line start was out of view; "
+              "\"vs same\" is the newline's bits minus the average for lines of the same length in characters "
+              "that end the same way, the speech going on or ending, and with the same words or syllables where "
+              "the title says so):")
+        for title, feature, rows in tables:
+            print(f"\n{title[0].upper() + title[1:]}:\n")
+            print(f"| {feature.capitalize()} | Count | Line length | Bits/char | s.e. | vs same | s.e. |")
+            print("|---|---|---|---|---|---|---|")
+            for r in rows:
+                print(f"| {r[feature]} | {r['count']:,} | {r['line_length']:.1f} | {r['bits_per_char']:.3f} | "
+                      f"{r['stderr']:.3f} | {r['vs_same_length']:+.3f} | {r['vs_stderr']:.3f} |")
 
 if __name__ == "__main__":
     main()

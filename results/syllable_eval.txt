@@ -1,0 +1,130 @@
+validation split: 111,540 characters
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/rope.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4980 | 2.161 | **2.161** |
+| `checkpoints/ckpt.pt` | char | 65 | 816,705 | 111,539 | 1.00 | 64 | 1.5809 | 2.281 | **2.281** |
+
+`checkpoints/rope.pt` newlines that end a line of a speech, by the line's syllables and words (64-character window; 0 line ends left out because their line start was out of view; "vs same" is the newline's bits minus the average for lines of the same length in characters that end the same way, the speech going on or ending, and with the same words or syllables where the title says so):
+
+By syllables, against lines of the same length:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 526 | 20.4 | 1.683 | 0.091 | +0.042 | 0.060 |
+| 8 | 66 | 34.0 | 1.053 | 0.207 | +0.016 | 0.193 |
+| 9 | 90 | 38.2 | 1.199 | 0.192 | +0.147 | 0.172 |
+| 10 | 965 | 41.3 | 0.836 | 0.048 | -0.116 | 0.044 |
+| 11 | 579 | 43.7 | 0.856 | 0.069 | -0.030 | 0.065 |
+| 12 | 210 | 45.8 | 1.019 | 0.116 | +0.138 | 0.111 |
+| 13 or more | 148 | 48.9 | 1.326 | 0.117 | +0.430 | 0.103 |
+
+By syllables, against lines of the same length and number of words:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 492 | 20.4 | 1.597 | 0.090 | +0.026 | 0.054 |
+| 8 | 61 | 34.2 | 1.112 | 0.223 | +0.090 | 0.181 |
+| 9 | 88 | 38.4 | 1.204 | 0.196 | +0.175 | 0.170 |
+| 10 | 951 | 41.4 | 0.838 | 0.049 | -0.100 | 0.043 |
+| 11 | 566 | 43.7 | 0.860 | 0.070 | -0.029 | 0.064 |
+| 12 | 202 | 45.7 | 1.035 | 0.119 | +0.146 | 0.107 |
+| 13 or more | 131 | 48.4 | 1.446 | 0.126 | +0.372 | 0.108 |
+
+By words, against lines of the same length and number of syllables:
+
+| Words | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 4 or fewer | 309 | 17.0 | 1.798 | 0.123 | -0.019 | 0.072 |
+| 5 | 130 | 27.3 | 1.173 | 0.125 | -0.092 | 0.092 |
+| 6 | 190 | 33.5 | 1.281 | 0.145 | -0.044 | 0.108 |
+| 7 | 358 | 39.3 | 1.066 | 0.094 | -0.049 | 0.080 |
+| 8 | 546 | 41.8 | 0.893 | 0.071 | +0.030 | 0.065 |
+| 9 | 576 | 44.2 | 0.772 | 0.059 | -0.028 | 0.053 |
+| 10 or more | 352 | 46.8 | 0.985 | 0.080 | +0.122 | 0.070 |
+
+By syllables, verse speeches only, against lines of the same length:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 455 | 20.4 | 1.668 | 0.099 | +0.030 | 0.064 |
+| 8 | 54 | 33.4 | 0.670 | 0.134 | -0.308 | 0.147 |
+| 9 | 74 | 38.2 | 1.171 | 0.204 | +0.155 | 0.188 |
+| 10 | 872 | 41.1 | 0.791 | 0.049 | -0.052 | 0.044 |
+| 11 | 504 | 43.4 | 0.719 | 0.071 | +0.025 | 0.067 |
+| 12 | 143 | 44.6 | 0.712 | 0.135 | +0.089 | 0.131 |
+| 13 or more | 57 | 47.7 | 0.642 | 0.152 | +0.200 | 0.137 |
+
+By syllables, prose speeches only, against lines of the same length:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 58 | 20.5 | 1.480 | 0.161 | +0.102 | 0.127 |
+| 8 | 11 | 37.4 | 2.332 | 0.762 | +0.822 | 0.505 |
+| 9 | 14 | 38.6 | 1.482 | 0.606 | +0.010 | 0.424 |
+| 10 | 91 | 43.2 | 1.286 | 0.189 | -0.378 | 0.190 |
+| 11 | 73 | 46.1 | 1.824 | 0.219 | +0.117 | 0.202 |
+| 12 | 65 | 48.2 | 1.723 | 0.202 | +0.009 | 0.189 |
+| 13 or more | 86 | 49.2 | 1.854 | 0.151 | +0.118 | 0.139 |
+
+`checkpoints/ckpt.pt` newlines that end a line of a speech, by the line's syllables and words (64-character window; 0 line ends left out because their line start was out of view; "vs same" is the newline's bits minus the average for lines of the same length in characters that end the same way, the speech going on or ending, and with the same words or syllables where the title says so):
+
+By syllables, against lines of the same length:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 526 | 20.4 | 1.291 | 0.085 | +0.045 | 0.057 |
+| 8 | 66 | 34.0 | 1.079 | 0.215 | +0.080 | 0.181 |
+| 9 | 90 | 38.2 | 1.352 | 0.196 | +0.054 | 0.174 |
+| 10 | 965 | 41.3 | 1.169 | 0.060 | -0.084 | 0.055 |
+| 11 | 579 | 43.7 | 1.099 | 0.077 | -0.078 | 0.073 |
+| 12 | 210 | 45.8 | 1.270 | 0.124 | +0.112 | 0.116 |
+| 13 or more | 148 | 48.9 | 1.597 | 0.141 | +0.466 | 0.123 |
+
+By syllables, against lines of the same length and number of words:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 492 | 20.4 | 1.215 | 0.085 | +0.029 | 0.051 |
+| 8 | 61 | 34.2 | 1.147 | 0.230 | +0.196 | 0.175 |
+| 9 | 88 | 38.4 | 1.367 | 0.200 | +0.127 | 0.176 |
+| 10 | 951 | 41.4 | 1.168 | 0.060 | -0.070 | 0.055 |
+| 11 | 566 | 43.7 | 1.106 | 0.078 | -0.072 | 0.071 |
+| 12 | 202 | 45.7 | 1.290 | 0.127 | +0.108 | 0.112 |
+| 13 or more | 131 | 48.4 | 1.751 | 0.152 | +0.369 | 0.128 |
+
+By words, against lines of the same length and number of syllables:
+
+| Words | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 4 or fewer | 309 | 17.0 | 1.424 | 0.119 | +0.001 | 0.069 |
+| 5 | 130 | 27.3 | 0.792 | 0.098 | -0.124 | 0.078 |
+| 6 | 190 | 33.5 | 1.288 | 0.150 | -0.027 | 0.120 |
+| 7 | 358 | 39.3 | 1.303 | 0.105 | -0.087 | 0.091 |
+| 8 | 546 | 41.8 | 1.180 | 0.079 | +0.002 | 0.072 |
+| 9 | 576 | 44.2 | 1.061 | 0.073 | -0.040 | 0.066 |
+| 10 or more | 352 | 46.8 | 1.349 | 0.098 | +0.210 | 0.086 |
+
+By syllables, verse speeches only, against lines of the same length:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 455 | 20.4 | 1.301 | 0.093 | +0.026 | 0.061 |
+| 8 | 54 | 33.4 | 0.624 | 0.133 | -0.271 | 0.121 |
+| 9 | 74 | 38.2 | 1.312 | 0.209 | +0.056 | 0.191 |
+| 10 | 872 | 41.1 | 1.096 | 0.060 | -0.004 | 0.054 |
+| 11 | 504 | 43.4 | 0.905 | 0.075 | -0.012 | 0.070 |
+| 12 | 143 | 44.6 | 0.831 | 0.134 | +0.005 | 0.124 |
+| 13 or more | 57 | 47.7 | 0.640 | 0.153 | +0.122 | 0.137 |
+
+By syllables, prose speeches only, against lines of the same length:
+
+| Syllables | Count | Line length | Bits/char | s.e. | vs same | s.e. |
+|---|---|---|---|---|---|---|
+| 7 or fewer | 58 | 20.5 | 0.925 | 0.153 | +0.120 | 0.102 |
+| 8 | 11 | 37.4 | 2.889 | 0.845 | +1.034 | 0.503 |
+| 9 | 14 | 38.6 | 1.708 | 0.612 | -0.054 | 0.458 |
+| 10 | 91 | 43.2 | 1.892 | 0.263 | -0.343 | 0.255 |
+| 11 | 73 | 46.1 | 2.468 | 0.275 | +0.147 | 0.254 |
+| 12 | 65 | 48.2 | 2.272 | 0.230 | -0.002 | 0.211 |
+| 13 or more | 86 | 49.2 | 2.321 | 0.184 | +0.036 | 0.169 |
