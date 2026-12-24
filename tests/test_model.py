@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from legacy import LegacyGPT, split_state_dict
-from model import GPT, GPTConfig, MultiHeadAttention, upgrade_state_dict
+from model import GPT, GPTConfig, KVCache, MultiHeadAttention, upgrade_state_dict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CKPT = os.path.join(ROOT, "checkpoints", "ckpt.pt")
@@ -190,6 +190,70 @@ def test_generate_idx_validation():
     # Other integer types (e.g. int32) are accepted and generate tokens successfully
     out = model.generate(valid_idx.to(torch.int32), max_new_tokens=2)
     assert out.shape == (1, 6)
+
+
+def test_forward_validation():
+    model = GPT(TINY).eval()
+    valid_idx = random_ids(TINY, B=2, T=4)
+
+    # idx: Invalid type
+    for non_tensor in ([1, 2, 3], [[1, 2, 3]], "hello", 42):
+        with pytest.raises(TypeError, match="idx must be a torch.Tensor"):
+            model(non_tensor)
+
+    # idx: Invalid rank (must be 2D)
+    with pytest.raises(ValueError, match="idx must be a 2D tensor"):
+        model(torch.tensor([1, 2, 3]))
+    with pytest.raises(ValueError, match="idx must be a 2D tensor"):
+        model(valid_idx.unsqueeze(0))
+
+    # idx: Invalid length (empty sequence)
+    with pytest.raises(ValueError, match="idx sequence length must be at least 1"):
+        model(torch.empty((2, 0), dtype=torch.long))
+
+    # idx: Exceeding block_size
+    with pytest.raises(AssertionError, match="exceeds block_size"):
+        model(random_ids(TINY, B=1, T=TINY.block_size + 1))
+
+    # idx with cache exceeding block_size
+    cache = KVCache(TINY.n_layer)
+    model(random_ids(TINY, B=1, T=TINY.block_size), cache=cache)
+    with pytest.raises(AssertionError, match="exceeds block_size"):
+        model(random_ids(TINY, B=1, T=1), cache=cache)
+
+    # idx: Invalid dtype (must be integer tensor)
+    with pytest.raises(TypeError, match="idx must be an integer tensor"):
+        model(torch.randn(2, 4))
+    with pytest.raises(TypeError, match="idx must be an integer tensor"):
+        model(torch.ones((2, 4), dtype=torch.bool))
+
+    # targets: Invalid type
+    for non_tensor in ([1, 2, 3], "targets", 42):
+        with pytest.raises(TypeError, match="targets must be a torch.Tensor"):
+            model(valid_idx, targets=non_tensor)
+
+    # targets: Invalid rank
+    with pytest.raises(ValueError, match="targets must be a 2D tensor"):
+        model(valid_idx, targets=torch.tensor([1, 2, 3]))
+    with pytest.raises(ValueError, match="targets must be a 2D tensor"):
+        model(valid_idx, targets=valid_idx.unsqueeze(0))
+
+    # targets: Shape mismatch
+    with pytest.raises(ValueError, match="targets shape .* does not match idx shape"):
+        model(valid_idx, targets=random_ids(TINY, B=2, T=3))
+    with pytest.raises(ValueError, match="targets shape .* does not match idx shape"):
+        model(valid_idx, targets=random_ids(TINY, B=1, T=4))
+
+    # targets: Invalid dtype
+    with pytest.raises(TypeError, match="targets must be an integer tensor"):
+        model(valid_idx, targets=torch.randn(2, 4))
+    with pytest.raises(TypeError, match="targets must be an integer tensor"):
+        model(valid_idx, targets=torch.ones((2, 4), dtype=torch.bool))
+
+    # Valid int32 idx and targets work and return loss
+    logits, loss = model(valid_idx.to(torch.int32), targets=valid_idx.to(torch.int32))
+    assert logits.shape == (2, 4, TINY.vocab_size)
+    assert loss is not None and not torch.isnan(loss)
 
 
 def test_gptconfig_validation():

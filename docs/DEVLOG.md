@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-25: Input tensor validation in GPT forward pass
+
+While GPT.generate already validated its input tensor for type, rank, dtype, and context length, GPT.forward lacked early input validation. Passing an invalid tensor type, incorrect tensor rank, or mismatched targets would either fail with an obscure error deep in embedding or attention layers, or run compute across the entire model before failing at the final cross-entropy loss computation.
+
+I added upfront validation for idx and targets at the start of GPT.forward. Both idx and targets must be 2D integer tensors. idx must have non-zero sequence length and cannot exceed block_size (accounting for cached positions when using a KV cache). When targets are provided, their shape must match idx. Target tensors are also explicitly cast to long for cross-entropy to cleanly support int32 label tensors.
+
+Unit tests now verify each invalid case for idx and targets, including non-tensor inputs, wrong ranks, empty sequences, block_size overflow with and without cache, dtype mismatches, and shape mismatches.
+
 ## 2026-12-24: Is the model counting syllables or characters?
 
 **Why.** Yesterday's `--by-newline` table showed the model keeps track of how long a line is, and I left the question of whether it is just counting characters or something closer to syllables. Iambic pentameter is ten syllables, not a fixed number of letters, so if the model had picked that up, a newline should be cheaper on a ten-syllable line than on another line of the same length in characters.

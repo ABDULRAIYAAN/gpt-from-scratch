@@ -125,7 +125,7 @@ def top_p_filter(logits, top_p: float):
 
     logits: (B, V). Returns a copy with every other token set to -inf, so a softmax over it
     renormalises over the kept tokens. Unlike top-k, the number kept changes with the step:
-    after "ROMEO" a confident model may keep one or two characters, at the start of a word
+    after \"ROMEO\" a confident model may keep one or two characters, at the start of a word
     it may keep twenty. A token is kept if the tokens ranked strictly above it hold less than
     top_p of the probability, so the most likely token is always kept, and the token that
     takes the total past top_p is kept too. Equal probabilities are ranked by the sort.
@@ -331,9 +331,28 @@ class GPT(nn.Module):
         With a cache, idx holds only tokens the cache has not seen yet. They are placed
         after the cached positions, and their keys and values are added to the cache.
         """
+        if not isinstance(idx, torch.Tensor):
+            raise TypeError(f"idx must be a torch.Tensor, got {type(idx).__name__}")
+        if idx.dim() != 2:
+            raise ValueError(f"idx must be a 2D tensor of shape (B, T), got {idx.dim()}D tensor")
+        if idx.size(1) == 0:
+            raise ValueError("idx sequence length must be at least 1, got 0")
+        if idx.dtype not in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8):
+            raise TypeError(f"idx must be an integer tensor, got {idx.dtype}")
+
+        if targets is not None:
+            if not isinstance(targets, torch.Tensor):
+                raise TypeError(f"targets must be a torch.Tensor, got {type(targets).__name__}")
+            if targets.dim() != 2:
+                raise ValueError(f"targets must be a 2D tensor of shape (B, T), got {targets.dim()}D tensor")
+            if targets.shape != idx.shape:
+                raise ValueError(f"targets shape {tuple(targets.shape)} does not match idx shape {tuple(idx.shape)}")
+            if targets.dtype not in (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8):
+                raise TypeError(f"targets must be an integer tensor, got {targets.dtype}")
+
         B, T = idx.shape
         P = len(cache) if cache is not None else 0  # positions already in the cache
-        assert P + T <= self.config.block_size, f"{P + T} positions do not fit in block_size {self.config.block_size}"
+        assert P + T <= self.config.block_size, f"sequence length {P + T} exceeds block_size {self.config.block_size}"
         x = self.token_embedding_table(idx)  # (B, T, C)
         if self.config.pos_emb == "learned":
             x = x + self.position_embedding_table(torch.arange(P, P + T, device=idx.device))  # + (T, C)
@@ -345,7 +364,7 @@ class GPT(nn.Module):
 
         if targets is None:
             return logits, None
-        loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T))
+        loss = F.cross_entropy(logits.view(B * T, -1), targets.view(B * T).to(torch.long))
         return logits, loss
 
     @torch.no_grad()
