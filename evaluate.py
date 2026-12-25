@@ -660,6 +660,19 @@ def prose_speeches(text: str) -> torch.Tensor:
     return out
 
 
+def _group_residuals(b: torch.Tensor, key: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Each value of b minus the average of its group, where key gives every value a group id.
+
+    b and key are (M,). Returns the (M,) residuals and an (M,) bool mask of the values that
+    share their group with at least one other, since a group of one has a residual of zero by
+    construction and says nothing.
+    """
+    _, group = torch.unique(key, return_inverse=True)                                     # (M,) group id
+    sums = torch.zeros(int(group.max()) + 1, dtype=torch.float64).index_add_(0, group, b.double())  # (G,)
+    sizes = torch.bincount(group)                                                          # (G,)
+    return b - (sums / sizes)[group], sizes[group] > 1
+
+
 def line_feature_rows(nll: torch.Tensor, context: torch.Tensor, text: str, feature: str = "syllables",
                       lo: int | None = None, hi: int | None = None, control: str | None = None,
                       speeches: str | None = None) -> tuple[list[dict], int]:
@@ -714,11 +727,7 @@ def line_feature_rows(nll: torch.Tensor, context: torch.Tensor, text: str, featu
     if control is not None:
         other = torch.tensor([LINE_FEATURES[control](line) for line in lines])  # (M,)
         key = key * (int(other.max()) + 1) + other                              # one id per (length, kind, other)
-    _, group = torch.unique(key, return_inverse=True)                          # (M,) group id
-    sums = torch.zeros(int(group.max()) + 1, dtype=torch.float64).index_add_(0, group, b)  # (G,)
-    sizes = torch.bincount(group)                                               # (G,)
-    shared = sizes[group] > 1                                                   # (M,)
-    resid = b - (sums / sizes)[group]                                           # (M,)
+    resid, shared = _group_residuals(b, key)                                    # (M,), (M,)
 
     lo = int(value.min()) if lo is None else lo
     hi = int(value.max()) if hi is None else hi
@@ -778,6 +787,115 @@ def loss_by_syllables(model: GPT, tok, text: str, stride: int | None = None, bat
     return tables, left_out
 
 
+def speech_line_positions(text: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """Where each line-ending newline falls in its speech, and the clue that the speech is prose.
+
+    Returns two (len(text),) tensors. position[i] is 1 if text[i] is the newline that ends the
+    first line after a speaker's name, 2 for the second line and so on, and 0 for every other
+    character, including the lines of a speech whose name isn't in the text (the validation
+    split starts in the middle of one). lower[i] is, for the same newlines, the index of the
+    latest line start in that speech, up to and including this newline's own line, whose
+    first character is a lowercase letter, or -1 if there is none yet. A lowercase line
+    start is what prose_speeches calls a speech prose by, so it is the clue a model could use.
+    """
+    kinds, prev = newline_kinds(text)
+    position = torch.zeros(len(text), dtype=torch.long)
+    lower = torch.full((len(text),), -1, dtype=torch.long)
+    line, known, last_lower = 0, False, -1
+    for i in (kinds >= 0).nonzero().flatten().tolist():          # the newlines, in order
+        k = int(kinds[i])
+        if k == 0:                                                # a speaker's name: a speech starts
+            line, known, last_lower = 0, True, -1
+        elif k == 3:                                              # a blank line: between speeches
+            known = False
+        else:                                                     # one of LINE_ENDS
+            start = int(prev[i]) + 1                              # first character of this line
+            if text[start].islower():
+                last_lower = start
+            line += 1
+            if known:
+                position[i], lower[i] = line, last_lower
+    return position, lower
+
+
+def speech_line_rows(nll: torch.Tensor, context: torch.Tensor, text: str,
+                     max_position: int = 5) -> tuple[list[dict], int]:
+    """Bits on the newlines that end a line of a speech, by the line's place in its speech
+    (first line after the name, second, ...), for verse and prose speeches apart.
+
+    --by-syllables found that most of the syllable effect is the model telling prose from
+    verse. A prose line can stop anywhere, so the question here is how soon in a speech the
+    model starts treating it as prose. nll and context are (len(text)-1,), as per_target_nll
+    returns them for a character model. As in line_feature_rows, only the line ends whose
+    line start was in view are used (the second value returned is how many were left out),
+    and each newline gets a residual against every kept line end, verse and prose together,
+    on a line of the same length in characters that ends the same way, so a row that costs
+    what any line of its length would cost sits at zero.
+
+    Each row is one place in the speech (1 to max_position, the last one pooling every line
+    from there on, then "all") for one kind of speech: how many line ends, their average line
+    length, bits per character and residual ("vs_same") with standard errors, and the same
+    split by whether the latest lowercase line start of the speech (speech_line_positions)
+    was inside the context the newline was predicted from ("clue_in_view" and "no_clue",
+    None when a side is empty). Verse speeches have no lowercase line starts, so for them
+    every line end is on the "no_clue" side.
+    """
+    if not isinstance(max_position, int) or isinstance(max_position, bool) or max_position < 1:
+        raise ValueError(f"max_position must be a positive integer, got {max_position!r}")
+    kind, line_len, in_view, bits = _newline_targets(nll, context, text)  # (N-1,) each
+    is_end = (kind == LINE_ENDS[0]) | (kind == LINE_ENDS[1])               # (N-1,)
+    keep = is_end & in_view
+    left_out = int((is_end & ~in_view).sum())
+    targets = keep.nonzero().flatten()                 # (M,) target t predicts the newline text[t+1]
+    if len(targets) == 0:
+        return [], left_out
+    key = line_len[targets] * 2 + (kind[targets] == LINE_ENDS[1]).long()  # (M,) one id per (length, kind)
+    b = bits[targets]                                                       # (M,)
+    resid, shared = _group_residuals(b, key)                                # (M,), (M,)
+
+    position, lower = speech_line_positions(text)                          # (len(text),) each
+    j = targets + 1                                                         # (M,) text index of the newline
+    place = position[j]                                                     # (M,) 0 if unknown
+    prose = prose_speeches(text)[j]                                         # (M,)
+    # Target t was predicted from text[j-c : j], with c its context length.
+    clue = lower[j] >= j - context[targets]                                 # (M,) False when lower is -1
+    length = line_len[targets]
+
+    def summary(mask):
+        n = int(mask.sum())
+        if n == 0:
+            return None
+        mean, stderr = _mean_and_stderr(b[mask])
+        r_mean, r_stderr = _mean_and_stderr(resid[mask])
+        return {"count": n, "line_length": length[mask].double().mean().item(), "bits_per_char": mean,
+                "stderr": stderr, "vs_same": r_mean, "vs_stderr": r_stderr}
+
+    rows = []
+    places = [(v, place == v, str(v)) for v in range(1, max_position)]
+    places += [(max_position, place >= max_position, f"{max_position} or later"), (None, place > 0, "all")]
+    for _, at, label in places:
+        for speeches, sel in (("verse", ~prose), ("prose", prose)):
+            mask = at & sel & shared
+            row = summary(mask)
+            if row is None:
+                continue
+            rows.append({"line": label, "speeches": speeches, **row,
+                         "clue_in_view": summary(mask & clue), "no_clue": summary(mask & ~clue)})
+    return rows, left_out
+
+
+def loss_by_speech_line(model: GPT, tok, text: str, stride: int | None = None, batch_size: int = 64,
+                        window: int | None = None) -> tuple[list[dict], int]:
+    """Score text with a character model and group its line-ending newlines by their place in
+    the speech, verse and prose apart (speech_line_rows). Character checkpoints only."""
+    if not isinstance(tok, CharTokenizer):
+        raise ValueError("loss by line of speech needs a character-level checkpoint: a BPE token "
+                         "can hold a newline together with other characters")
+    ids = torch.tensor(tok.encode(text), dtype=torch.long)
+    nll, context = per_target_nll(model, ids, stride, batch_size, window)  # (N-1,), (N-1,)
+    return speech_line_rows(nll, context, text)
+
+
 def load_checkpoint(path: str, device: str):
     ckpt = torch.load(path, map_location=device)
     tok = load_tokenizer(ckpt)
@@ -815,17 +933,22 @@ def main():
                    help="also group each character checkpoint's line-ending newlines by the line's syllables "
                         "(counted from spelling) and words, against lines of the same length in characters; "
                         "use --window 64 --stride 1 so every line start is in view")
+    p.add_argument("--by-speech-line", action="store_true",
+                   help="also group each character checkpoint's line-ending newlines by the line's place in its "
+                        "speech (first line after the name, second, ...), verse and prose speeches apart, against "
+                        "lines of the same length, and prose by whether a lowercase line start was in view; "
+                        "use --window 64 --stride 1 so every line start is in view")
     args = p.parse_args()
     if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class
-                          or args.by_newline or args.by_syllables):
+                          or args.by_newline or args.by_syllables or args.by_speech_line):
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
-                "--stride, --window, --by-context, --by-class, --by-newline or --by-syllables")
+                "--stride, --window, --by-context, --by-class, --by-newline, --by-syllables or --by-speech-line")
 
     device = pick_device(args.device)
     train_text, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     print(f"validation split: {len(val_text):,} characters\n")
 
-    rows, breakdowns, by_class, crossed, newlines, syllables = [], [], [], [], [], []
+    rows, breakdowns, by_class, crossed, newlines, syllables, speech_lines = [], [], [], [], [], [], []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
         try:
@@ -842,6 +965,9 @@ def main():
         if args.by_syllables and not isinstance(tok, CharTokenizer):
             p.error(f"{path}: --by-syllables needs character-level checkpoints, since a BPE token can hold "
                     "a newline together with other characters")
+        if args.by_speech_line and not isinstance(tok, CharTokenizer):
+            p.error(f"{path}: --by-speech-line needs character-level checkpoints, since a BPE token can hold "
+                    "a newline together with other characters")
         r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window, args.kv_cache)
         if args.by_context == "tokens":
             breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
@@ -857,6 +983,9 @@ def main():
         if args.by_syllables:
             syllables.append((path, window, *loss_by_syllables(model, tok, val_text, args.stride, args.batch_size,
                                                                window)))
+        if args.by_speech_line:
+            speech_lines.append((path, window, *loss_by_speech_line(model, tok, val_text, args.stride,
+                                                                    args.batch_size, window)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
         context = window * r["chars_per_token"]
         rows.append(
@@ -977,6 +1106,32 @@ def main():
             for r in rows:
                 print(f"| {r[feature]} | {r['count']:,} | {r['line_length']:.1f} | {r['bits_per_char']:.3f} | "
                       f"{r['stderr']:.3f} | {r['vs_same_length']:+.3f} | {r['vs_stderr']:.3f} |")
+
+    def cells(r):
+        if r is None:
+            return " | | |"
+        return f" {r['count']:,} | {r['bits_per_char']:.3f} | {r['vs_same']:+.3f} ({r['vs_stderr']:.3f}) |"
+
+    for path, window, rows_, left_out in speech_lines:
+        by = {(r["line"], r["speeches"]): r for r in rows_}
+        lines = list(dict.fromkeys(r["line"] for r in rows_))
+        print(f"\n`{path}` newlines that end a line of a speech, by the line's place in its speech "
+              f"({window}-character window; {left_out:,} line ends left out because their line start was out of view; "
+              "\"vs same\" is the newline's bits minus the average over all line ends, verse and prose, on lines of "
+              "the same length in characters that end the same way, with its standard error):\n")
+        print("| Line of speech | Verse lines | Bits/char | vs same | Prose lines | Bits/char | vs same |")
+        print("|---|---|---|---|---|---|---|")
+        for line in lines:
+            print(f"| {line} |" + cells(by.get((line, "verse"))) + cells(by.get((line, "prose"))))
+        print(f"\n`{path}` prose speeches only, by whether the prediction could see a line of the speech that "
+              "starts in lowercase (the clue that it is prose):\n")
+        print("| Line of speech | Lowercase start in view | Bits/char | vs same | Not in view | Bits/char | vs same |")
+        print("|---|---|---|---|---|---|---|")
+        for line in lines:
+            r = by.get((line, "prose"))
+            if r is not None:
+                print(f"| {line} |" + cells(r["clue_in_view"]) + cells(r["no_clue"]))
+
 
 if __name__ == "__main__":
     main()
