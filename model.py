@@ -157,6 +157,8 @@ class KVCache:
     """
 
     def __init__(self, n_layer: int):
+        if type(n_layer) is not int or n_layer <= 0:
+            raise ValueError(f"n_layer must be a positive integer, got {n_layer}")
         self.k = [None] * n_layer
         self.v = [None] * n_layer
         self.seen = 0  # length of the sequence the cache has been fed, including tokens since dropped
@@ -166,6 +168,8 @@ class KVCache:
         return self.positions(0)
 
     def positions(self, layer: int) -> int:
+        if type(layer) is not int or not 0 <= layer < len(self.k):
+            raise IndexError(f"layer {layer} out of range for cache with {len(self.k)} layers")
         return 0 if self.k[layer] is None else self.k[layer].size(2)
 
     def clear(self):
@@ -180,7 +184,32 @@ class KVCache:
 
     def update(self, layer: int, k, v):
         """Append this step's k, v (B, nh, T, H) for one layer and return all of them (B, nh, t + T, H)."""
+        if type(layer) is not int or not 0 <= layer < len(self.k):
+            raise IndexError(f"layer {layer} out of range for cache with {len(self.k)} layers")
+        if not isinstance(k, torch.Tensor):
+            raise TypeError(f"k must be a torch.Tensor, got {type(k).__name__}")
+        if not isinstance(v, torch.Tensor):
+            raise TypeError(f"v must be a torch.Tensor, got {type(v).__name__}")
+        if k.dim() != 4:
+            raise ValueError(f"k must be a 4D tensor of shape (B, nh, T, H), got {k.dim()}D tensor")
+        if v.dim() != 4:
+            raise ValueError(f"v must be a 4D tensor of shape (B, nh, T, H), got {v.dim()}D tensor")
+        if k.shape != v.shape:
+            raise ValueError(f"k shape {tuple(k.shape)} does not match v shape {tuple(v.shape)}")
+        if k.dtype != v.dtype:
+            raise TypeError(f"k dtype {k.dtype} does not match v dtype {v.dtype}")
+        if k.device != v.device:
+            raise ValueError(f"k device {k.device} does not match v device {v.device}")
         if self.k[layer] is not None:
+            prev_k = self.k[layer]
+            if k.shape[0] != prev_k.shape[0] or k.shape[1] != prev_k.shape[1] or k.shape[3] != prev_k.shape[3]:
+                raise ValueError(
+                    f"k shape {tuple(k.shape)} incompatible with cached shape {tuple(prev_k.shape)}"
+                )
+            if k.dtype != prev_k.dtype:
+                raise TypeError(f"k dtype {k.dtype} does not match cached dtype {prev_k.dtype}")
+            if k.device != prev_k.device:
+                raise ValueError(f"k device {k.device} does not match cached device {prev_k.device}")
             k = torch.cat((self.k[layer], k), dim=2)
             v = torch.cat((self.v[layer], v), dim=2)
         self.k[layer], self.v[layer] = k, v
@@ -399,7 +428,7 @@ class GPT(nn.Module):
                 new = idx[:, -keep:]
             else:
                 new = idx[:, -1:]  # (B, 1)
-        logits, _ = self(new, cache=cache)  # (B, len(new), vocab_size)
+        logits, _ = self(new, cache=cache)
         cache.seen = idx.size(1)
         return logits[:, -1, :]
 

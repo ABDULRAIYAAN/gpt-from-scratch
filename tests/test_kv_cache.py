@@ -198,3 +198,61 @@ def test_sample_script_cache_on_the_rotary_main_model():
     plain, cached = run(), run("--kv-cache")
     assert len(cached) == len(plain) == 202
     assert cached[:64] == plain[:64]
+
+
+def test_kv_cache_constructor_validation():
+    for bad in (0, -1, -5, "2", 2.0, True, None):
+        with pytest.raises(ValueError, match="n_layer must be a positive integer"):
+            KVCache(bad)
+    cache = KVCache(4)
+    assert len(cache.k) == 4 and len(cache.v) == 4
+
+
+def test_kv_cache_positions_and_update_layer_bounds():
+    cache = KVCache(2)
+    for bad_layer in (-1, 2, 5, "0", 1.0):
+        with pytest.raises(IndexError, match="layer .* out of range"):
+            cache.positions(bad_layer)
+        k = torch.zeros(1, 2, 3, 4)
+        with pytest.raises(IndexError, match="layer .* out of range"):
+            cache.update(bad_layer, k, k)
+
+
+def test_kv_cache_update_tensor_validation():
+    cache = KVCache(2)
+    valid = torch.zeros(2, 3, 4, 5)
+
+    with pytest.raises(TypeError, match="k must be a torch.Tensor"):
+        cache.update(0, [1, 2, 3], valid)
+    with pytest.raises(TypeError, match="v must be a torch.Tensor"):
+        cache.update(0, valid, [1, 2, 3])
+
+    for bad_dim in (torch.zeros(2, 3, 4), torch.zeros(2, 3, 4, 5, 6)):
+        with pytest.raises(ValueError, match="must be a 4D tensor"):
+            cache.update(0, bad_dim, bad_dim)
+
+    mismatched_k = torch.zeros(2, 3, 4, 6)
+    with pytest.raises(ValueError, match="does not match v shape"):
+        cache.update(0, mismatched_k, valid)
+
+    mismatched_dtype_v = torch.zeros(2, 3, 4, 5, dtype=torch.float64)
+    with pytest.raises(TypeError, match="does not match v dtype"):
+        cache.update(0, valid, mismatched_dtype_v)
+
+    k_out, v_out = cache.update(0, valid, valid)
+    assert k_out.shape == (2, 3, 4, 5) and v_out.shape == (2, 3, 4, 5)
+
+    # Second update incompatible with cached shape
+    with pytest.raises(ValueError, match="incompatible with cached shape"):
+        cache.update(0, torch.zeros(1, 3, 2, 5), torch.zeros(1, 3, 2, 5))  # batch size mismatch
+    with pytest.raises(ValueError, match="incompatible with cached shape"):
+        cache.update(0, torch.zeros(2, 4, 2, 5), torch.zeros(2, 4, 2, 5))  # heads mismatch
+    with pytest.raises(ValueError, match="incompatible with cached shape"):
+        cache.update(0, torch.zeros(2, 3, 2, 6), torch.zeros(2, 3, 2, 6))  # head dim mismatch
+    with pytest.raises(TypeError, match="does not match cached dtype"):
+        cache.update(0, torch.zeros(2, 3, 2, 5, dtype=torch.float64), torch.zeros(2, 3, 2, 5, dtype=torch.float64))
+
+    # Valid subsequent update appends across time dimension
+    k_out2, v_out2 = cache.update(0, torch.ones(2, 3, 2, 5), torch.ones(2, 3, 2, 5))
+    assert k_out2.shape == (2, 3, 6, 5) and v_out2.shape == (2, 3, 6, 5)
+    assert cache.positions(0) == 6

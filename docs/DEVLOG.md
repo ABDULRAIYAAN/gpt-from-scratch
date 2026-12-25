@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-26: Validate KVCache arguments and update tensors
+
+**Why.** If `KVCache` was constructed with an invalid layer count or passed mismatched key and value tensors during an update, execution failed later with cryptic indexing errors or shape mismatches inside `torch.cat`. Checking inputs up front gives clear error messages.
+
+**What changed.** `KVCache.__init__` now validates that `n_layer` is a positive integer. `positions` and `update` check that `layer` is a valid layer index in `[0, n_layer)`. In `update`, key and value inputs are checked to be 4D tensors with matching shape, dtype, and device. Subsequent updates check that batch size, head count, head dimension, dtype, and device match the tensors already cached for that layer.
+
+**Tests.** Added unit tests in `tests/test_kv_cache.py` covering invalid `n_layer` values and types, layer bounds, non-tensor inputs, wrong tensor dimensionality, key and value shape and dtype mismatches, and conflicts with previously cached tensors.
+
 ## 2026-12-25: How soon the model treats a speech as prose
 
 **Why.** The syllable tables ended on prose: most of what looked like syllable counting was the model telling prose from verse, because a prose line can stop anywhere. I left myself the question of how early in a speech it can tell. If it starts every speech assuming verse, the cost should be worst on the first line and drop once it has seen something prose-like.
