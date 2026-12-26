@@ -24,6 +24,8 @@ Usage:
     python evaluate.py ckpt.pt rope.pt --by-class --by-context # ... and by context length, crossed
     python evaluate.py rope.pt --by-newline --window 32 --stride 1  # newlines by kind and by line length
     python evaluate.py rope.pt --by-syllables --window 64 --stride 1  # line ends by syllables, length fixed
+    python evaluate.py rope.pt --by-speech-line --window 64 --stride 1  # line ends by place in the speech
+    python evaluate.py ckpt.pt rope.pt --swap-speaker         # first lines re-scored under other speakers' names
 """
 
 import argparse
@@ -654,10 +656,15 @@ def prose_speeches(text: str) -> torch.Tensor:
     for block in text.split("\n\n"):
         lines = block.split("\n")
         body = lines[1:] if lines[0].endswith(":") else lines     # leave out the speaker's name
-        if any(line[:1].islower() for line in body):
+        if _is_prose(body):
             out[pos : pos + len(block) + 1] = True                  # the block and its last newline
         pos += len(block) + 2
     return out
+
+
+def _is_prose(body: list[str]) -> bool:
+    """A speech is prose if any line of it (the speaker's name left out) starts in lowercase."""
+    return any(line[:1].islower() for line in body)
 
 
 def _group_residuals(b: torch.Tensor, key: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -896,6 +903,192 @@ def loss_by_speech_line(model: GPT, tok, text: str, stride: int | None = None, b
     return speech_line_rows(nll, context, text)
 
 
+# The longest name --swap-speaker puts in. Prose first lines run to about 54 characters, and the
+# name, its ":" and newline and the whole line have to fit in the 64-character window together.
+SWAP_NAME_LENGTH = 8
+
+
+def speaker_prose_shares(text: str) -> dict[str, tuple[int, int]]:
+    """name -> (speeches, prose speeches) for every speaker of text.
+
+    A speech is a block between blank lines whose first line is "NAME:", the same way
+    prose_speeches reads the text, and it is prose by the same rule (_is_prose).
+    """
+    shares = {}
+    for block in text.split("\n\n"):
+        lines = block.split("\n")
+        if len(lines) < 2 or not lines[0].endswith(":"):
+            continue
+        n, p = shares.get(lines[0][:-1], (0, 0))
+        shares[lines[0][:-1]] = (n + 1, p + int(_is_prose(lines[1:])))
+    return shares
+
+
+def pick_swap_speakers(train_text: str, k: int = 3, min_speeches: int = 40,
+                       max_length: int = SWAP_NAME_LENGTH) -> tuple[list[str], list[str]]:
+    """The k speakers of the training text who speak in prose most often, and the k who do least.
+
+    Only speakers with at least min_speeches speeches count, so a share isn't one or two
+    speeches, and only names of at most max_length characters, so they fit in the window next
+    to a full line. Ties go to the speaker with more speeches, then by name.
+    """
+    for name, v in (("k", k), ("min_speeches", min_speeches), ("max_length", max_length)):
+        if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+            raise ValueError(f"{name} must be a positive integer, got {v!r}")
+    pool = [(p / n, n, name) for name, (n, p) in speaker_prose_shares(train_text).items()
+            if n >= min_speeches and len(name) <= max_length]
+    if len(pool) < 2 * k:
+        raise ValueError(f"need {2 * k} speakers with at least {min_speeches} speeches and names of at most "
+                         f"{max_length} characters, found {len(pool)}")
+    prose = sorted(pool, key=lambda r: (-r[0], -r[1], r[2]))[:k]
+    verse = sorted(pool, key=lambda r: (r[0], -r[1], r[2]))[:k]
+    return [r[2] for r in prose], [r[2] for r in verse]
+
+
+def first_lines(text: str) -> list[tuple[int, int, int]]:
+    """(name_start, line_start, newline) for the first line of every speech whose name is in text.
+
+    text[name_start : line_start - 2] is the speaker's name, text[line_start - 2 : line_start]
+    is ":\n", and text[line_start : newline] is the first line, ended by the newline text[newline].
+    """
+    position, _ = speech_line_positions(text)
+    _, prev = newline_kinds(text)
+    out = []
+    for j in (position == 1).nonzero().flatten().tolist():
+        s = int(prev[j]) + 1            # the line's first character; text[s-1] ends "NAME:"
+        a = int(prev[s - 1]) + 1        # the name's first character
+        out.append((a, s, j))
+    return out
+
+
+@torch.no_grad()
+def speaker_swap_bits(model: GPT, tok: CharTokenizer, text: str, names: list[str], window: int | None = None,
+                      batch_size: int = 64) -> tuple[dict, int]:
+    """Bits on the first line of every speech, scored under its real speaker's name and under each of names.
+
+    For each first line, the text before it is rebuilt with another name in place of the real
+    one, and the line is predicted from inside the last `window` characters up to its newline.
+    So every name gets the same amount of context, and the only thing that changes is the name
+    (a shorter name lets a few more characters of the speech before it into view). A line is
+    used only if its window holds every name whole, the real one included, along with its ":",
+    its newline and the line itself, so the model can see who is speaking at every character;
+    the rest are counted in the second value returned.
+
+    Returns a dict of tensors over the M lines used: "prose" (M,) bool, whether the real speech
+    is prose (prose_speeches); "length" (M,) characters on the line; "newline" (M, 1 + K) bits
+    on the newline that ends the line, column 0 under the real name and column 1 + i under
+    names[i]; "line" (M, 1 + K) bits per character over the line's characters and its newline.
+    """
+    if not isinstance(tok, CharTokenizer):
+        raise ValueError("swapping the speaker needs a character-level checkpoint: the bits per "
+                         "character of a line have to line up with its characters")
+    if not isinstance(names, (list, tuple)) or not names or \
+            any(not isinstance(n, str) or not n or "\n" in n for n in names):
+        raise ValueError(f"names must be a non-empty list of one-line, non-empty strings, got {names!r}")
+    T = check_window(window, model.config.block_size)
+    names = list(names)
+    for n in names:
+        tok.encode(n)                                   # a name the model has no characters for is refused here
+    device = next(model.parameters()).device
+    was_training = model.training
+    model.eval()
+
+    rows, info, left_out = [], [], 0
+    prose = prose_speeches(text)
+    for a, s, j in first_lines(text):
+        L = j - s                                       # characters on the line
+        own = text[a : s - 2]
+        if len(text[:a]) + min(map(len, names + [own])) + 2 + L + 1 < T + 1 or \
+                max(map(len, names + [own])) + 2 + L > T:
+            left_out += 1                               # too near the start of the text, or a name won't fit
+            continue
+        for name in [own] + names:
+            # ... + name + ":\n" + line + "\n", and the last T + 1 characters of it: T inputs, T targets.
+            piece = (text[max(0, a - T) : a] + name + text[s - 2 : j + 1])[-(T + 1):]
+            rows.append(tok.encode(piece))
+        info.append((bool(prose[j]), L))
+    if not info:
+        model.train(was_training)
+        raise ValueError("no first line of a speech fits in the window with every name")
+
+    K = len(names) + 1
+    ids = torch.tensor(rows, dtype=torch.long)                              # (M*K, T+1)
+    nll = torch.empty(len(ids), T, dtype=torch.float64)                     # (M*K, T)
+    for i in range(0, len(ids), batch_size):
+        x, y = ids[i : i + batch_size, :-1].to(device), ids[i : i + batch_size, 1:].to(device)  # (b, T)
+        logits, _ = model(x)                                                # (b, T, vocab)
+        logp = F.log_softmax(logits.float(), dim=-1)
+        nll[i : i + batch_size] = -logp.gather(-1, y.unsqueeze(-1)).squeeze(-1).double().cpu()
+    model.train(was_training)
+
+    bits = (nll / math.log(2)).view(-1, K, T)                               # (M, K, T)
+    length = torch.tensor([L for _, L in info], dtype=torch.long)           # (M,)
+    # The last L + 1 targets of each window are the line's characters and its newline.
+    keep = torch.arange(T).view(1, 1, T) >= (T - 1 - length).view(-1, 1, 1)  # (M, 1, T)
+    line = (bits * keep).sum(-1) / (length + 1).view(-1, 1)                 # (M, K)
+    return {"prose": torch.tensor([p for p, _ in info], dtype=torch.bool), "length": length,
+            "newline": bits[:, :, -1], "line": line}, left_out
+
+
+def speaker_swap_rows(scores: dict, names: list[str], prose_names: list[str],
+                      verse_names: list[str]) -> list[dict]:
+    """Rows comparing the bits of first lines under each name, verse and prose speeches apart.
+
+    scores is what speaker_swap_bits returns for names. For each kind of real speech ("verse",
+    "prose"), there is a row for the real names ("own name"), one for every name, and one for
+    "prose speakers - verse speakers": for every line, the average over prose_names minus the
+    average over verse_names. Each row holds how many lines, the bits on the newline and per
+    character over the line, and the same minus the line's own-name bits ("vs_own"), with
+    standard errors over lines. Differences are taken line by line, so they are paired: the
+    same lines under two names.
+    """
+    if any(n not in names for n in prose_names + verse_names) or not prose_names or not verse_names:
+        raise ValueError("prose_names and verse_names must be non-empty and among names")
+    col = {n: 1 + i for i, n in enumerate(names)}
+
+    def stats(values, own):
+        out = {}
+        for key in ("newline", "line"):
+            v, o = values[key], own[key]
+            out[key], out[key + "_stderr"] = _mean_and_stderr(v)
+            out[key + "_vs_own"], out[key + "_vs_stderr"] = _mean_and_stderr(v - o)
+        return out
+
+    rows = []
+    for speeches, sel in (("verse", ~scores["prose"]), ("prose", scores["prose"])):
+        if not sel.any():
+            continue
+        nl, ln = scores["newline"][sel], scores["line"][sel]                # (m, K) each
+        own = {"newline": nl[:, 0], "line": ln[:, 0]}
+        n = int(sel.sum())
+        rows.append({"speeches": speeches, "name": "own name", "count": n, **stats(own, own)})
+        for name in names:
+            rows.append({"speeches": speeches, "name": name, "count": n,
+                         **stats({"newline": nl[:, col[name]], "line": ln[:, col[name]]}, own)})
+        p_cols, v_cols = [col[x] for x in prose_names], [col[x] for x in verse_names]
+        gap = {"newline": nl[:, p_cols].mean(1) - nl[:, v_cols].mean(1),
+               "line": ln[:, p_cols].mean(1) - ln[:, v_cols].mean(1)}
+        zero = {"newline": torch.zeros(n, dtype=nl.dtype), "line": torch.zeros(n, dtype=ln.dtype)}
+        rows.append({"speeches": speeches, "name": "prose speakers - verse speakers", "count": n,
+                     **stats(gap, zero)})
+    return rows
+
+
+def loss_by_speaker_swap(model: GPT, tok, train_text: str, text: str, window: int | None = None,
+                         batch_size: int = 64) -> tuple[list[str], list[str], list[dict], int]:
+    """Re-score the first line of every speech in text under the names of the training text's most
+    prose-heavy and most verse-heavy speakers (pick_swap_speakers), and compare (speaker_swap_rows).
+
+    If the model has learned who tends to speak in prose, a prose speech's first newline should
+    get cheaper under a prose speaker's name, and a verse speech's dearer. Returns the prose
+    names, the verse names, the rows and how many first lines were left out.
+    """
+    prose_names, verse_names = pick_swap_speakers(train_text)
+    names = prose_names + verse_names
+    scores, left_out = speaker_swap_bits(model, tok, text, names, window, batch_size)
+    return prose_names, verse_names, speaker_swap_rows(scores, names, prose_names, verse_names), left_out
+
+
 def load_checkpoint(path: str, device: str):
     ckpt = torch.load(path, map_location=device)
     tok = load_tokenizer(ckpt)
@@ -938,17 +1131,24 @@ def main():
                         "speech (first line after the name, second, ...), verse and prose speeches apart, against "
                         "lines of the same length, and prose by whether a lowercase line start was in view; "
                         "use --window 64 --stride 1 so every line start is in view")
+    p.add_argument("--swap-speaker", action="store_true",
+                   help="also re-score the first line of every speech under the names of the training text's "
+                        "3 most prose-heavy and 3 most verse-heavy speakers, to see whether a character "
+                        "checkpoint has learned who tends to speak in prose (each line gets its own window, "
+                        "of --window characters)")
     args = p.parse_args()
     if args.kv_cache and (args.stride is not None or args.window is not None or args.by_context or args.by_class
-                          or args.by_newline or args.by_syllables or args.by_speech_line):
+                          or args.by_newline or args.by_syllables or args.by_speech_line or args.swap_speaker):
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with "
-                "--stride, --window, --by-context, --by-class, --by-newline, --by-syllables or --by-speech-line")
+                "--stride, --window, --by-context, --by-class, --by-newline, --by-syllables, --by-speech-line "
+                "or --swap-speaker")
 
     device = pick_device(args.device)
     train_text, val_text = split_text(load_dataset(args.data))  # the same characters train.py validates on
     print(f"validation split: {len(val_text):,} characters\n")
 
     rows, breakdowns, by_class, crossed, newlines, syllables, speech_lines = [], [], [], [], [], [], []
+    swaps = []
     for path in args.ckpts:
         model, tok = load_checkpoint(path, device)
         try:
@@ -968,6 +1168,9 @@ def main():
         if args.by_speech_line and not isinstance(tok, CharTokenizer):
             p.error(f"{path}: --by-speech-line needs character-level checkpoints, since a BPE token can hold "
                     "a newline together with other characters")
+        if args.swap_speaker and not isinstance(tok, CharTokenizer):
+            p.error(f"{path}: --swap-speaker needs character-level checkpoints, since a BPE token can hold "
+                    "a newline together with other characters")
         r = evaluate_text(model, tok, val_text, args.stride, args.batch_size, window, args.kv_cache)
         if args.by_context == "tokens":
             breakdowns.append((path, tok, loss_by_context(model, tok, val_text, args.stride, args.batch_size, window)))
@@ -986,6 +1189,9 @@ def main():
         if args.by_speech_line:
             speech_lines.append((path, window, *loss_by_speech_line(model, tok, val_text, args.stride,
                                                                     args.batch_size, window)))
+        if args.swap_speaker:
+            swaps.append((path, window, *loss_by_speaker_swap(model, tok, train_text, val_text, window,
+                                                              args.batch_size)))
         kind = type(tok).__name__.replace("Tokenizer", "").lower()
         context = window * r["chars_per_token"]
         rows.append(
@@ -1131,6 +1337,32 @@ def main():
             r = by.get((line, "prose"))
             if r is not None:
                 print(f"| {line} |" + cells(r["clue_in_view"]) + cells(r["no_clue"]))
+
+    if swaps:
+        shares = speaker_prose_shares(train_text)
+
+        def who(names):
+            return ", ".join(f"{n} ({shares[n][1] / shares[n][0]:.0%} of {shares[n][0]})" for n in names)
+
+        def swap_cells(r):
+            if r is None:
+                return " | | | | |"
+            return (f" {r['count']:,} | {r['newline']:.3f} | {r['newline_vs_own']:+.3f} ({r['newline_vs_stderr']:.3f}) | "
+                    f"{r['line']:.3f} | {r['line_vs_own']:+.3f} ({r['line_vs_stderr']:.3f}) |")
+
+    for path, window, prose_names, verse_names, rows_, left_out in swaps:
+        by = {(r["name"], r["speeches"]): r for r in rows_}
+        print(f"\n`{path}` the first line of every speech, re-scored with another speaker's name in place of the "
+              f"real one ({window}-character window ending at the line's newline; {left_out:,} first lines left out "
+              f"because a name would not fit next to them). Prose speakers, with the share of their training "
+              f"speeches in prose: {who(prose_names)}. Verse speakers: {who(verse_names)}. \"vs own\" is the "
+              "change from the real name, line by line, with its standard error; the last row is the average "
+              "under the prose speakers' names minus the average under the verse speakers':\n")
+        print("| Name | Verse lines | Newline bits | vs own | Line bits/char | vs own "
+              "| Prose lines | Newline bits | vs own | Line bits/char | vs own |")
+        print("|---|---|---|---|---|---|---|---|---|---|---|")
+        for name in ["own name", *prose_names, *verse_names, "prose speakers - verse speakers"]:
+            print(f"| {name} |" + swap_cells(by.get((name, "verse"))) + swap_cells(by.get((name, "prose"))))
 
 
 if __name__ == "__main__":
