@@ -86,6 +86,9 @@ def parse_args():
     p.add_argument("--pos-emb", choices=list(POS_EMBS), default="learned",
                    help="learned: a table of position vectors added to the input (the default); "
                         "rope: rotary embeddings, which rotate queries and keys by position in every layer")
+    p.add_argument("--n-kv-head", type=int, default=None,
+                   help="key/value heads for grouped-query attention, each shared by n_head / n_kv_head query "
+                        "heads (1 is multi-query attention); default: one per query head")
     p.add_argument("--no-full-eval", action="store_true",
                    help="don't score ckpt.pt and final.pt on the whole validation split at the end")
     p.add_argument("--resume", action="store_true",
@@ -261,6 +264,7 @@ def training_settings(args, cfg, text: str) -> dict:
         "decay_all": args.decay_all,
         "tie_weights": args.tie_weights,
         "pos_emb": args.pos_emb,
+        "n_kv_head": args.n_kv_head,
         "seed": args.seed,
         "data_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
@@ -272,6 +276,8 @@ def settings_mismatch(saved: dict, now: dict) -> list[str]:
         saved = {"pos_emb": "learned", **saved}  # resume files written before --pos-emb existed used learned positions
     if "decay_all" in now:
         saved = {"decay_all": False, **saved}  # and ones from before --decay-all decayed matrices only (or used the default)
+    if "n_kv_head" in now:
+        saved = {"n_kv_head": None, **saved}  # and ones from before --n-kv-head gave every query head its own keys
     return [f"  {k}: {saved.get(k)!r} in {RESUME_FILE}, {now.get(k)!r} now"
             for k in sorted(set(saved) | set(now)) if saved.get(k) != now.get(k)]
 
@@ -301,6 +307,8 @@ def main():
         override = getattr(args, k)
         if override is not None:
             cfg[k] = override
+    if args.n_kv_head is not None and (args.n_kv_head < 1 or cfg["n_head"] % args.n_kv_head != 0):
+        raise SystemExit(f"--n-kv-head must be a positive divisor of n_head ({cfg['n_head']}), got {args.n_kv_head}")
 
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
@@ -353,12 +361,15 @@ def main():
         dropout=cfg["dropout"],
         tie_weights=args.tie_weights,
         pos_emb=args.pos_emb,
+        n_kv_head=args.n_kv_head,
     )
     model = GPT(model_cfg).to(device)
     print(
         f"model: {model.num_params() / 1e6:.2f}M parameters | config: {args.config}"
         + (" | embedding and output weights tied" if args.tie_weights else "")
         + (" | rotary position embeddings" if args.pos_emb == "rope" else "")
+        + (f" | {model_cfg.kv_heads} key/value head{'s' if model_cfg.kv_heads > 1 else ''} for "
+           f"{model_cfg.n_head} query heads" if args.n_kv_head is not None else "")
     )
     print(f"random-guess loss would be ln({tok.vocab_size}) = {math.log(tok.vocab_size):.4f}")
 

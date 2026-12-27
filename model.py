@@ -9,6 +9,7 @@ Shape notation used in comments:
     T = time / sequence length (number of tokens in context)
     C = embedding size (n_embd)
     nh = number of attention heads (n_head)
+    nkv = number of key/value heads (n_kv_head, nh unless grouped-query attention is on)
     H = head size (n_embd // n_head)
 
 Positions are learned absolute embeddings by default, as in the lecture. pos_emb="rope"
@@ -39,6 +40,11 @@ class GPTConfig:
     # "rope": no table; queries and keys are rotated by position inside every attention layer.
     # "learned" by default so older checkpoints, which don't store this, load as they were trained.
     pos_emb: str = "learned"
+    # Key/value heads for grouped-query attention (Ainslie et al., 2023): each key/value head is
+    # shared by n_head // n_kv_head query heads, so the key/value projection and the cache shrink
+    # by that factor. 1 is multi-query attention (Shazeer, 2019). None means one per query head,
+    # plain multi-head attention, which is how every checkpoint before this option was trained.
+    n_kv_head: int | None = None
 
     def __post_init__(self):
         if type(self.vocab_size) is not int or self.vocab_size <= 0:
@@ -58,6 +64,16 @@ class GPTConfig:
         if not isinstance(self.tie_weights, bool):
             raise TypeError(f"tie_weights must be a boolean, got {type(self.tie_weights).__name__}")
         assert self.pos_emb in POS_EMBS, f"pos_emb must be one of {POS_EMBS}, got {self.pos_emb!r}"
+        if self.n_kv_head is not None:
+            if type(self.n_kv_head) is not int or self.n_kv_head <= 0:
+                raise ValueError(f"n_kv_head must be a positive integer or None, got {self.n_kv_head!r}")
+            if self.n_head % self.n_kv_head != 0:
+                raise ValueError(f"n_head ({self.n_head}) must be divisible by n_kv_head ({self.n_kv_head})")
+
+    @property
+    def kv_heads(self) -> int:
+        """How many key/value heads attention has: n_kv_head, or n_head when that is None."""
+        return self.n_head if self.n_kv_head is None else self.n_kv_head
 
 
 POS_EMBS = ("learned", "rope")
@@ -147,11 +163,12 @@ class KVCache:
     change (a token only attends to itself and the past), so they can be kept and reused:
     each step then costs one position of compute instead of up to block_size.
 
-    Per layer the cache holds k and v of shape (B, nh, t, H), where t is the number of
-    positions in the window so far. With learned absolute position embeddings it cannot
-    slide: dropping the oldest token would shift every other token's position, and the
-    position is baked into every cached key and value. GPT.next_logits handles a full window
-    by starting a new cache instead. With rotary embeddings the keys are cached before they
+    Per layer the cache holds k and v of shape (B, nkv, t, H), where t is the number of
+    positions in the window so far and nkv the number of key/value heads (nh, or fewer with
+    grouped-query attention, which is what makes its cache smaller). With learned absolute
+    position embeddings it cannot slide: dropping the oldest token would shift every other
+    token's position, and the position is baked into every cached key and value.
+    GPT.next_logits handles a full window by starting a new cache instead. With rotary embeddings the keys are cached before they
     are rotated and the values carry no position at all, so the cache can drop its oldest
     position (trim) and keep going, one token at a time.
     """
@@ -183,7 +200,7 @@ class KVCache:
         self.v = [None if v is None else v[:, :, -keep:] for v in self.v]
 
     def update(self, layer: int, k, v):
-        """Append this step's k, v (B, nh, T, H) for one layer and return all of them (B, nh, t + T, H)."""
+        """Append this step's k, v (B, nkv, T, H) for one layer and return all of them (B, nkv, t + T, H)."""
         if type(layer) is not int or not 0 <= layer < len(self.k):
             raise IndexError(f"layer {layer} out of range for cache with {len(self.k)} layers")
         if not isinstance(k, torch.Tensor):
@@ -191,9 +208,9 @@ class KVCache:
         if not isinstance(v, torch.Tensor):
             raise TypeError(f"v must be a torch.Tensor, got {type(v).__name__}")
         if k.dim() != 4:
-            raise ValueError(f"k must be a 4D tensor of shape (B, nh, T, H), got {k.dim()}D tensor")
+            raise ValueError(f"k must be a 4D tensor of shape (B, nkv, T, H), got {k.dim()}D tensor")
         if v.dim() != 4:
-            raise ValueError(f"v must be a 4D tensor of shape (B, nh, T, H), got {v.dim()}D tensor")
+            raise ValueError(f"v must be a 4D tensor of shape (B, nkv, T, H), got {v.dim()}D tensor")
         if k.shape != v.shape:
             raise ValueError(f"k shape {tuple(k.shape)} does not match v shape {tuple(v.shape)}")
         if k.dtype != v.dtype:
@@ -223,14 +240,24 @@ class MultiHeadAttention(nn.Module):
     then the heads become an extra batch axis, so the whole layer is a few
     large matrix multiplies instead of a Python loop over heads. Each head
     still attends independently over its own H-wide slice.
+
+    With grouped-query attention (config.n_kv_head < n_head) there are fewer key/value heads
+    than query heads: query head h reads key/value head h // (nh // nkv), so neighbouring
+    query heads share one. Each query head still has its own queries, scores and softmax; only
+    the keys they score and the values they read are shared. With n_kv_head = n_head (the
+    default) this is exactly ordinary multi-head attention, with the same weights.
     """
 
     def __init__(self, config: GPTConfig):
         super().__init__()
         self.n_head = config.n_head
+        self.n_kv_head = config.kv_heads
         self.head_size = config.n_embd // config.n_head
-        # Rows [0:C) are queries, [C:2C) keys, [2C:3C) values; head h owns rows h*H:(h+1)*H of each.
-        self.qkv = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
+        self.kv_size = self.n_kv_head * self.head_size  # nkv * H, C when every query head has its own
+        # Rows [0:C) are queries, then kv_size rows of keys, then kv_size rows of values; query
+        # head h owns rows h*H:(h+1)*H of the queries, key/value head g rows g*H:(g+1)*H of each.
+        # Without grouping that is [query; key; value] with C rows each, the (3C, C) of before.
+        self.qkv = nn.Linear(config.n_embd, config.n_embd + 2 * self.kv_size, bias=False)
         self.proj = nn.Linear(config.n_embd, config.n_embd)
         self.attn_dropout = nn.Dropout(config.dropout)
         self.dropout = nn.Dropout(config.dropout)
@@ -249,18 +276,18 @@ class MultiHeadAttention(nn.Module):
 
     def forward(self, x, cache: KVCache | None = None, layer: int = 0):
         B, T, C = x.shape
-        q, k, v = self.qkv(x).split(C, dim=2)  # each (B, T, C)
-        # Split C into heads and move the head axis next to the batch axis.
-        q = q.view(B, T, self.n_head, self.head_size).transpose(1, 2)  # (B, nh, T, H)  what each token is looking for
-        k = k.view(B, T, self.n_head, self.head_size).transpose(1, 2)  # (B, nh, T, H)  what each token contains
-        v = v.view(B, T, self.n_head, self.head_size).transpose(1, 2)  # (B, nh, T, H)  what each token shares
+        q, k, v = self.qkv(x).split([C, self.kv_size, self.kv_size], dim=2)  # (B, T, C), (B, T, nkv*H) x2
+        # Split into heads and move the head axis next to the batch axis.
+        q = q.view(B, T, self.n_head, self.head_size).transpose(1, 2)     # (B, nh, T, H)   what each token is looking for
+        k = k.view(B, T, self.n_kv_head, self.head_size).transpose(1, 2)  # (B, nkv, T, H)  what each token contains
+        v = v.view(B, T, self.n_kv_head, self.head_size).transpose(1, 2)  # (B, nkv, T, H)  what each token shares
 
         # With a cache, the T new tokens sit at positions P..P+T-1 after P cached ones,
         # and attend to the cached keys and values as well as their own.
         P = 0
         if cache is not None:
             P = cache.positions(layer)
-            k, v = cache.update(layer, k, v)  # each (B, nh, P + T, H)
+            k, v = cache.update(layer, k, v)  # each (B, nkv, P + T, H): only the shared heads are cached
 
         if self.rope:
             # Rotate by position in the window: the new queries sit at P..P+T-1, the keys at
@@ -268,7 +295,14 @@ class MultiHeadAttention(nn.Module):
             # every key is simply rotated for its new place. Only offsets between positions
             # matter, so this gives the same scores as rotating by position in the whole text.
             q = apply_rope(q, self.rope_cos[P:P + T], self.rope_sin[P:P + T])  # (B, nh, T, H)
-            k = apply_rope(k, self.rope_cos[:P + T], self.rope_sin[:P + T])    # (B, nh, P + T, H)
+            k = apply_rope(k, self.rope_cos[:P + T], self.rope_sin[:P + T])    # (B, nkv, P + T, H)
+
+        if self.n_kv_head != self.n_head:
+            # Give every query head its group's keys and values: head h gets kv head h // group.
+            # repeat_interleave copies each kv head group times in a row, [kv0, kv0, kv1, kv1, ...].
+            group = self.n_head // self.n_kv_head
+            k = k.repeat_interleave(group, dim=1)  # (B, nh, P + T, H)
+            v = v.repeat_interleave(group, dim=1)  # (B, nh, P + T, H)
 
         # Attention scores for every head at once.
         # Scaled by 1/sqrt(head_size) so softmax does not saturate at init.

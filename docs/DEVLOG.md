@@ -1,5 +1,25 @@
 # Devlog
 
+## 2026-12-27: Grouped-query attention
+
+**Why.** Yesterday's note pointed at the first line's own words: whether a prose-like opening such as "Why, sir," or "Nay," makes the newline cheaper. I counted first. In the training text only 10.6% of the 6,175 speeches with a name are prose, and the opening word barely moves that: the most prose-leaning common opening, "If", is prose 30% of the time (69 speeches), "Nay" 18%, and "Why" sits right at the base rate (10% of 144). The validation split has only 104 prose first lines to test it on, so I parked that question and spent the day on something I'd been wanting to build anyway: sharing keys and values between attention heads, the trick newer models use to shrink the key/value cache.
+
+**What changed.** `GPTConfig` has a new `n_kv_head` field and `train.py` a matching `--n-kv-head N`. The attention layer still has one `Linear`, but it now makes C query rows and N x H rows each of keys and values, so with 1 key/value head the projection is `(C + 2H, C)` instead of `(3C, C)`. Keys and values are viewed as `(B, nkv, T, H)`, go into the cache that way, get rotated for RoPE, and only then are repeated with `repeat_interleave` so query head h reads key/value head h // (nh / nkv). Caching before the repeat is what makes the cache smaller. `None` (the default) means one per query head, which builds exactly the same `(3C, C)` weight from the same random draws, so every old checkpoint loads strictly and every seed trains the same weights as before. `--n-kv-head 3` with 4 heads is refused before anything loads. `export_web.py` refuses grouped checkpoints, since `web/engine.js` gives every query head its own keys, and it drops `n_kv_head` from the page's config so `docs/index.html` and `docs/learned.html` rebuild byte for byte.
+
+**The numbers.** I trained the main recipe (rotary, warmup + cosine, weight decay 0.2) with 2 and with 1 key/value head on seeds 1337 and 1, side by side with one thread each (16-18 minutes a pair), and compared with the baseline runs of the same seeds from the weight decay sweep:
+
+| Key/value heads | Parameters | Seed 1337 | Seed 1 | Through the cache: seed 1337 | Seed 1 |
+|---|---|---|---|---|---|
+| 4 (baseline) | 808,513 | 2.222 | 2.226 | 2.163 | 2.165 |
+| 2 | 742,977 | 2.238 | 2.245 | 2.180 | 2.187 |
+| 1 | 710,209 | 2.227 | 2.233 | 2.166 | 2.172 |
+
+Multi-query attention (1 head) is worse by 0.003-0.007 bits per character on every seed and score, about two of this recipe's seed-to-seed standard deviations, for 12% fewer parameters and a quarter of the cache (64 KiB for a full window instead of 256). I expected 2 key/value heads to land between 1 and 4, but it was the worst on both seeds, by 0.016-0.022. I don't have an explanation for that from two runs, so I'm just reporting it. Cached sampling got only a little faster, 0.954 to 0.862 ms per token with 1 head, because at this size the time per token is mostly overhead rather than reading the cache. The cache saving matters for big models with long windows, not for a 64-character one, so the main model stays as it is. Everything is in `results/gqa_eval.txt`.
+
+**Tests.** New `tests/test_gqa.py` with 21 tests: no grouping (`None` or 4) gives identical weights and outputs; both committed checkpoints still load strictly; a grouped model gives the same logits as a plain model whose key and value rows were copied out to every query head by hand, for learned and rotary positions with 1 and 2 key/value heads; the projection and parameter count shrink by exactly 2 x (nh - nkv) x H x C per layer and the cache holds `(B, nkv, t, H)`; cached steps match a full forward pass; bad head counts are refused; the export refuses grouped models and leaves the page config as it was; old resume files match a plain run; and `train.py --n-kv-head 2` saves a model that loads back, while `--n-kv-head 3` exits with a clear message.
+
+**Next.** If grouping is worth having in the demo, `web/engine.js` needs the same change: cache one key and value per group and let each query head in the group read it. I'd also like to know why 2 key/value heads did worse than 1, and a third seed would show whether that holds up.
+
 ## 2026-12-26: Does the model know who speaks in prose?
 
 **Why.** Yesterday's table showed the first line of a prose speech is the expensive one: its newline costs 1.18 bits more than a line of the same length, and at that point the model has almost nothing to go on except the speaker's name. I left myself the question of whether it has picked up who tends to speak in prose. My first plan was to group first lines by speaker, but when I counted, the validation split is mostly *The Taming of the Shrew* and *The Tempest*, and most of its speakers (Prospero, Gonzalo, Miranda, Sebastian) never appear in the training text at all. Grouping by speaker would mostly be measuring names the model has never seen. So I turned it into an experiment instead: keep the text, change only the name.

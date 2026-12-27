@@ -47,6 +47,11 @@ def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dic
     tokenizer is the state tokenizer.py saves ({"type": "char", "chars": [...]} or
     {"type": "bpe", "merges": [...]}); web/tokenizer.js rebuilds the same tokenizer from it.
     """
+    if model.config.kv_heads != model.config.n_head:
+        n = model.config.kv_heads
+        raise ValueError(f"web/engine.js gives every query head its own keys and values, so it can't run a "
+                         f"grouped-query checkpoint ({n} key/value head{'s' if n > 1 else ''} for "
+                         f"{model.config.n_head} query heads)")
     tensors = {}
     for k, v in model.state_dict().items():
         if k.endswith("tril"):  # the causal mask is rebuilt in JS, no need to ship it
@@ -56,6 +61,9 @@ def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dic
         a = v.detach().float().cpu().numpy().astype(np.float16)
         tensors[k] = {"shape": list(a.shape), "b64": base64.b64encode(a.tobytes()).decode()}
     config = asdict(model.config)
+    # n_kv_head is None or n_head here (one key/value head per query head, checked above). Leaving it
+    # out keeps every page exactly as it was before grouped-query attention existed.
+    del config["n_kv_head"]
     if config["pos_emb"] == "learned":
         # web/engine.js treats a missing pos_emb as learned, so leaving it out keeps
         # learned-position pages exactly as they were before pos_emb existed.
@@ -156,7 +164,10 @@ def main():
 
     # Export what the loaded model holds, so the page always gets the current layout
     # (fused sa.qkv.weight) even when the checkpoint was saved in the old one.
-    weights = weights_blob(model, tok.state(), ckpt["step"], ckpt["val_loss"])
+    try:
+        weights = weights_blob(model, tok.state(), ckpt["step"], ckpt["val_loss"])
+    except ValueError as e:
+        p.error(f"{args.ckpt}: {e}")
 
     # Sample shown before the visitor presses Write, ending on a complete speech (or, for
     # prose, a complete sentence). Both tokenizers decode back to exactly the prompt, so
