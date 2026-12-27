@@ -52,8 +52,20 @@ def test_count_table_and_score_reject_bad_input():
         count_table(torch.zeros(2, 3, dtype=torch.long), vocab_size=5)
     with pytest.raises(ValueError, match="alpha must be non-negative"):
         count_table(torch.tensor([0, 1]), vocab_size=2, alpha=-0.5)
+    with pytest.raises(ValueError, match="vocab_size must be positive"):
+        count_table(torch.tensor([0, 1, 2]), vocab_size=0)
+    with pytest.raises(ValueError, match="vocab_size must be positive"):
+        BigramLanguageModel(vocab_size=0)
     with pytest.raises(ValueError, match="at least 2 tokens"):
         score(torch.zeros(4, 4), torch.tensor([1]))
+    with pytest.raises(ValueError, match="log_probs must be square"):
+        score(torch.zeros(3, 4), torch.tensor([0, 1]))
+
+
+def test_model_generate_rejects_negative_tokens():
+    model = BigramLanguageModel(5)
+    with pytest.raises(ValueError, match="max_new_tokens must be non-negative"):
+        model.generate(torch.zeros((1, 1), dtype=torch.long), max_new_tokens=-1)
 
 
 def test_score_matches_a_loop_and_skips_the_first_token():
@@ -103,19 +115,25 @@ def test_trained_model_converges_to_the_counted_table():
     trained = table_from_model(model)
     assert trained.shape == (V, V) and trained.dtype == torch.float64
     assert torch.allclose(trained.exp().sum(dim=1), torch.ones(V, dtype=torch.float64))
-    floor = score(count_table(ids, V, alpha=0.0), ids)["loss"]
+    floor = score(count_table(ids, V, alpha=0.0), ids)[
+        "loss"
+    ]
     assert score(trained, ids)["loss"] == pytest.approx(floor, abs=1e-4)
     # The model's own loss on the same pairs is the same number score() gives.
     assert loss.item() == pytest.approx(score(trained, ids)["loss"], abs=1e-3)
 
 
 def test_parse_args():
+    if not os.path.exists(DATA):
+        pytest.skip("Tiny Shakespeare not downloaded")
     args = bigram.parse_args([])
     assert args.alpha == 1.0 and not args.counts_only and args.device == "auto"
     args = bigram.parse_args(["--alpha", "0", "--counts-only"])
     assert args.alpha == 0.0 and args.counts_only
     with pytest.raises(SystemExit):
         bigram.parse_args(["--alpha", "-1"])
+    with pytest.raises(SystemExit):
+        bigram.parse_args(["--data", "nonexistent_file_abc123.txt"])
 
 
 def test_counts_only_on_a_small_text(tmp_path, capsys):

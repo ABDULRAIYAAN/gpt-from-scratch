@@ -18,6 +18,7 @@ Usage:
 
 import argparse
 import math
+import os
 
 import torch
 import torch.nn as nn
@@ -37,6 +38,8 @@ learning_rate = 1e-2
 class BigramLanguageModel(nn.Module):
     def __init__(self, vocab_size):
         super().__init__()
+        if vocab_size <= 0:
+            raise ValueError(f"vocab_size must be positive, got {vocab_size}")
         # Row i of this table holds the logits for "what comes after token i".
         self.token_embedding_table = nn.Embedding(vocab_size, vocab_size)
 
@@ -50,6 +53,8 @@ class BigramLanguageModel(nn.Module):
 
     @torch.no_grad()
     def generate(self, idx, max_new_tokens):
+        if max_new_tokens < 0:
+            raise ValueError(f"max_new_tokens must be non-negative, got {max_new_tokens}")
         for _ in range(max_new_tokens):
             logits, _ = self(idx)
             probs = F.softmax(logits[:, -1, :], dim=-1)
@@ -84,6 +89,8 @@ def count_table(ids: torch.Tensor, vocab_size: int, alpha: float = 1.0) -> torch
     """
     if ids.ndim != 1 or len(ids) < 2:
         raise ValueError("ids must be a 1D tensor of at least 2 tokens")
+    if vocab_size <= 0:
+        raise ValueError(f"vocab_size must be positive, got {vocab_size}")
     if alpha < 0:
         raise ValueError(f"alpha must be non-negative, got {alpha}")
     counts = torch.zeros(vocab_size, vocab_size, dtype=torch.float64)
@@ -112,6 +119,8 @@ def score(log_probs: torch.Tensor, ids: torch.Tensor) -> dict:
     """
     if ids.ndim != 1 or len(ids) < 2:
         raise ValueError("ids must be a 1D tensor of at least 2 tokens")
+    if log_probs.ndim != 2 or log_probs.shape[0] != log_probs.shape[1]:
+        raise ValueError(f"log_probs must be square, got {log_probs.shape}")
     nll = -log_probs[ids[:-1], ids[1:]].sum().item()                              # nats, over N-1 targets
     n = len(ids) - 1
     return {"tokens": n, "loss": nll / n, "bits_per_char": nll / n / math.log(2)}
@@ -128,6 +137,10 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.alpha < 0:
         p.error(f"--alpha must be non-negative, got {args.alpha}")
+    if not isinstance(args.data, str) or not args.data.strip():
+        p.error(f"--data path must be a non-empty string, got {args.data!r}")
+    if not os.path.exists(args.data):
+        p.error(f"dataset file does not exist: {args.data}")
     return args
 
 

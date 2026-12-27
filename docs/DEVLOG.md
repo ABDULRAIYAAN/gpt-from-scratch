@@ -1,5 +1,11 @@
 # Devlog
 
+## 2026-12-28: Input and argument validation in bigram model
+
+Added checks in `bigram.py` to catch invalid inputs early. `BigramLanguageModel` and `count_table` now reject non-positive vocabulary sizes, `score` checks that the log probability table is square, and `generate` requires non-negative generation lengths. The command line argument parser now verifies that dataset paths exist and are non-empty strings before starting training or scoring.
+
+Created new unit tests covering all of these validation paths, ensuring that bad configurations fail immediately with clear error messages instead of raising obscure runtime exceptions deep inside tensor operations.
+
 ## 2026-12-27: Grouped-query attention
 
 **Why.** Yesterday's note pointed at the first line's own words: whether a prose-like opening such as "Why, sir," or "Nay," makes the newline cheaper. I counted first. In the training text only 10.6% of the 6,175 speeches with a name are prose, and the opening word barely moves that: the most prose-leaning common opening, "If", is prose 30% of the time (69 speeches), "Nay" 18%, and "Why" sits right at the base rate (10% of 144). The validation split has only 104 prose first lines to test it on, so I parked that question and spent the day on something I'd been wanting to build anyway: sharing keys and values between attention heads, the trick newer models use to shrink the key/value cache.
