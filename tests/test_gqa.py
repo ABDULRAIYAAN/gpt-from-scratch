@@ -109,13 +109,13 @@ def test_bad_key_value_head_counts_are_refused(bad):
         GPTConfig(n_embd=32, n_head=4, n_kv_head=bad)
 
 
-def test_the_browser_export_refuses_grouped_models_and_keeps_old_pages_the_same():
-    with pytest.raises(ValueError, match="grouped-query"):
-        weights_blob(tiny(2), {"type": "char", "chars": list("abcdefghijk")}, 0, 0.0)
+def test_the_browser_export_keeps_old_pages_the_same():
+    """Only a grouped model's export names n_kv_head (test_web_gqa.py covers grouped pages)."""
     for n in (None, 4):  # explicitly one key/value head per query head is ordinary attention
         blob = weights_blob(tiny(n), {"type": "char", "chars": list("abcdefghijk")}, 0, 0.0)
         assert "n_kv_head" not in blob["config"]
         assert blob["tensors"]["blocks.0.sa.qkv.weight"]["shape"] == [96, 32]
+    assert weights_blob(tiny(2), {"type": "char", "chars": list("abcdefghijk")}, 0, 0.0)["config"]["n_kv_head"] == 2
 
 
 def test_resume_files_from_before_the_option_match_a_plain_run():

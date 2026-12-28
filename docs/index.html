@@ -406,6 +406,9 @@ if (typeof module !== 'undefined') module.exports = { createTokenizer, splitChun
 // Uses a key/value cache so each new token costs one position of compute.
 // Positions are either a learned table added to the token embeddings, or rotary
 // embeddings (config.pos_emb === 'rope') that rotate each head's queries and keys.
+// With grouped-query attention (config.n_kv_head < n_head) there are fewer key/value
+// heads than query heads, and query head h reads key/value head h / (n_head / n_kv_head),
+// rounded down, as in model.py; the cache then holds only the shared heads.
 //
 // The tokenizer comes from web/tokenizer.js and is built from the state the export
 // stores in the blob, so the same engine runs character-level and BPE checkpoints.
@@ -454,6 +457,14 @@ const ROPE_BASE = 10000;  // the same base as model.py's ROPE_BASE
 function createGPT(blob) {
   const cfg = blob.config, C = cfg.n_embd, NH = cfg.n_head, HS = C / NH, L = cfg.n_layer, V = cfg.vocab_size;
   const block = cfg.block_size;
+  // Key/value heads. Exports of ordinary models leave n_kv_head out (as they did before it
+  // existed), which means one per query head.
+  const NKV = cfg.n_kv_head == null ? NH : cfg.n_kv_head;
+  if (!Number.isInteger(NKV) || NKV <= 0 || NH % NKV !== 0) {
+    throw new Error(`n_kv_head must be a positive divisor of n_head (${NH}), got ${cfg.n_kv_head}`);
+  }
+  const GROUP = NH / NKV;   // query heads per key/value head
+  const KV = NKV * HS;      // width of the keys (and of the values) for one token
   // Exports of learned-position models leave pos_emb out, as they did before it existed.
   const posType = cfg.pos_emb || 'learned';
   if (posType !== 'learned' && posType !== 'rope') throw new Error(`unknown position embeddings: ${posType}`);
@@ -482,11 +493,21 @@ function createGPT(blob) {
     return y;
   }
 
-  // Attention q/k/v for every head as one (3C, C) weight: rows [0, C) are queries,
-  // [C, 2C) keys, [2C, 3C) values, and head h owns rows h*HS..(h+1)*HS of each part.
-  // Older exports stored one key/query/value matrix per head; stack those the same way.
+  // Attention q/k/v for every head as one (C + 2KV, C) weight: rows [0, C) are queries,
+  // [C, C + KV) keys, [C + KV, C + 2KV) values. Query head h owns rows h*HS..(h+1)*HS of
+  // the queries, key/value head g rows g*HS..(g+1)*HS of the keys and of the values.
+  // Without grouping KV = C and this is the (3C, C) [query; key; value] of before.
+  // Older exports stored one key/query/value matrix per head; stack those the same way
+  // (they come from before grouped-query attention, so they always have NKV = NH).
   function fusedQKV(p) {
-    if (W[p + 'sa.qkv.weight']) return W[p + 'sa.qkv.weight'];
+    if (W[p + 'sa.qkv.weight']) {
+      const w = W[p + 'sa.qkv.weight'];
+      if (w.length !== (C + 2 * KV) * C) {
+        throw new Error(`${p}sa.qkv.weight has ${w.length / C} rows, expected ${C + 2 * KV} for ${NKV} key/value heads`);
+      }
+      return w;
+    }
+    if (NKV !== NH) throw new Error('per-head attention weights can only be read without grouped-query attention');
     const w = new Float32Array(3 * C * C);
     ['query', 'key', 'value'].forEach((name, part) => {
       for (let hd = 0; hd < NH; hd++) w.set(W[`${p}sa.heads.${hd}.${name}.weight`], (part * C + hd * HS) * C);
@@ -514,7 +535,7 @@ function createGPT(blob) {
 
   // scratch buffers
   const x = new Float32Array(C), h = new Float32Array(C), cat = new Float32Array(C), tmp = new Float32Array(C);
-  const qkv = new Float32Array(3 * C), ff = new Float32Array(4 * C), logits = new Float32Array(V);
+  const qkv = new Float32Array(C + 2 * KV), ff = new Float32Array(4 * C), logits = new Float32Array(V);
   const scale = 1 / Math.sqrt(HS);
 
   // Rotary position embeddings, as in model.py's rope_tables and apply_rope: pair i of a
@@ -538,13 +559,14 @@ function createGPT(blob) {
     }
   }
 
-  // cacheK[l][h] and cacheV[l][h] hold one HS-wide vector per position in the window.
+  // cacheK[l][g] and cacheV[l][g] hold one HS-wide vector per position in the window, for
+  // each of the NKV key/value heads g (NH of them without grouping).
   // pos counts the tokens fed since reset(): with learned positions it is also the window
   // position of the next token, with rotary ones it keeps growing as the window slides.
   let cacheK, cacheV, pos, lastAtt = new Float32Array(0);
   function reset() {
-    cacheK = layers.map(() => Array.from({ length: NH }, () => []));
-    cacheV = layers.map(() => Array.from({ length: NH }, () => []));
+    cacheK = layers.map(() => Array.from({ length: NKV }, () => []));
+    cacheV = layers.map(() => Array.from({ length: NKV }, () => []));
     pos = 0;
   }
   reset();
@@ -557,7 +579,7 @@ function createGPT(blob) {
   function step(token) {
     if (rope) {
       if (cacheK[0][0].length >= block) {
-        for (let l = 0; l < L; l++) for (let hd = 0; hd < NH; hd++) { cacheK[l][hd].shift(); cacheV[l][hd].shift(); }
+        for (let l = 0; l < L; l++) for (let g = 0; g < NKV; g++) { cacheK[l][g].shift(); cacheV[l][g].shift(); }
       }
       ropeAngles(pos);
       for (let i = 0; i < C; i++) x[i] = tokEmb[token * C + i];
@@ -569,15 +591,21 @@ function createGPT(blob) {
     for (let l = 0; l < L; l++) {
       const ly = layers[l];
       layerNorm(x, ly.ln1g, ly.ln1b, h);
-      linear(h, ly.qkvW, null, 3 * C, C, qkv);  // queries, keys and values for all heads at once
+      linear(h, ly.qkvW, null, C + 2 * KV, C, qkv);  // queries, keys and values for all heads at once
+      // Cache this token's key and value for each key/value head first, so the query heads
+      // that share a head all score the same keys and read the same values.
+      for (let g = 0; g < NKV; g++) {
+        const k = qkv.slice(C + g * HS, C + (g + 1) * HS);   // copied: kept in the cache
+        const v = qkv.slice(C + KV + g * HS, C + KV + (g + 1) * HS);
+        if (rope) rotate(k);                                 // values carry no position
+        cacheK[l][g].push(k); cacheV[l][g].push(v);
+      }
       for (let hd = 0; hd < NH; hd++) {
         const off = hd * HS;
         const q = qkv.subarray(off, off + HS);
-        const k = qkv.slice(C + off, C + off + HS);          // copied: kept in the cache
-        const v = qkv.slice(2 * C + off, 2 * C + off + HS);
-        if (rope) { rotate(q); rotate(k); }                  // values carry no position
-        const Ks = cacheK[l][hd], Vs = cacheV[l][hd];
-        Ks.push(k); Vs.push(v);
+        if (rope) rotate(q);
+        const g = Math.floor(hd / GROUP);                    // the key/value head this query head reads
+        const Ks = cacheK[l][g], Vs = cacheV[l][g];
         const T = Ks.length, att = new Float32Array(T);
         let mx = -Infinity;
         for (let t = 0; t < T; t++) {
@@ -689,6 +717,7 @@ function createGPT(blob) {
 
   return {
     config: cfg, step: blob.step, valLoss: blob.val_loss,
+    kvHeads: NKV,                              // key/value heads per layer (n_head unless grouped)
     positions: posType,                        // 'learned' or 'rope'
     tokenizer: tokState.type,                  // 'char' or 'bpe'
     chars: tokState.type === 'char' ? tokState.chars : null,

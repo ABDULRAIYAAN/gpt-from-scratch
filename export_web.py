@@ -5,15 +5,16 @@ The page embeds the weights as float16 and the tokenizer state, and runs
 the model in JavaScript (web/engine.js, with web/tokenizer.js), so it works
 as a static site: open it locally or host the docs/ folder on GitHub Pages.
 Character-level and BPE checkpoints both work, with learned or rotary positions
-(train.py --pos-emb rope), and the page's wording and spec table are filled in
-for whichever tokenizer it is (characters or tokens). --page picks
-the language and wording (wording.py): English for Shakespeare, or Bahasa Melayu
-for a model trained on prepare_malay.py's text.
+(train.py --pos-emb rope) and with grouped-query attention (train.py --n-kv-head),
+and the page's wording and spec table are filled in for whichever tokenizer it is
+(characters or tokens). --page picks the language and wording (wording.py):
+English for Shakespeare, or Bahasa Melayu for a model trained on prepare_malay.py's text.
 
 Usage:
     python export_web.py                     # docs/index.html from checkpoints/rope.pt
     python export_web.py --ckpt checkpoints/ckpt.pt --out docs/learned.html
     python export_web.py --ckpt checkpoints/bpe/ckpt.pt --out docs/bpe.html
+    python export_web.py --ckpt checkpoints/mqa/final.pt --out mqa.html   # a grouped-query model
     python export_web.py --page malay --ckpt checkpoints/malay_bpe/ckpt.pt --out docs/malay.html
 """
 
@@ -47,11 +48,6 @@ def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dic
     tokenizer is the state tokenizer.py saves ({"type": "char", "chars": [...]} or
     {"type": "bpe", "merges": [...]}); web/tokenizer.js rebuilds the same tokenizer from it.
     """
-    if model.config.kv_heads != model.config.n_head:
-        n = model.config.kv_heads
-        raise ValueError(f"web/engine.js gives every query head its own keys and values, so it can't run a "
-                         f"grouped-query checkpoint ({n} key/value head{'s' if n > 1 else ''} for "
-                         f"{model.config.n_head} query heads)")
     tensors = {}
     for k, v in model.state_dict().items():
         if k.endswith("tril"):  # the causal mask is rebuilt in JS, no need to ship it
@@ -61,9 +57,12 @@ def weights_blob(model: GPT, tokenizer: dict, step: int, val_loss: float) -> dic
         a = v.detach().float().cpu().numpy().astype(np.float16)
         tensors[k] = {"shape": list(a.shape), "b64": base64.b64encode(a.tobytes()).decode()}
     config = asdict(model.config)
-    # n_kv_head is None or n_head here (one key/value head per query head, checked above). Leaving it
-    # out keeps every page exactly as it was before grouped-query attention existed.
-    del config["n_kv_head"]
+    # A grouped-query model ships its number of key/value heads, and its sa.qkv.weight has
+    # C + 2 * n_kv_head * H rows; engine.js reads both. With one key/value head per query head
+    # (n_kv_head None or n_head) it is left out, which keeps every page exactly as it was
+    # before grouped-query attention existed.
+    if model.config.kv_heads == model.config.n_head:
+        del config["n_kv_head"]
     if config["pos_emb"] == "learned":
         # web/engine.js treats a missing pos_emb as learned, so leaving it out keeps
         # learned-position pages exactly as they were before pos_emb existed.
@@ -120,6 +119,7 @@ def page_text(model: GPT, tok_state: dict, ckpt: dict, training: str, val_stats:
         chars_per_token=val_stats["chars_per_token"] if val_stats else None,
         bits_per_char=val_stats["bits_per_char"] if val_stats else None,
         rope=cfg.pos_emb == "rope",
+        n_kv_head=cfg.kv_heads if cfg.kv_heads != cfg.n_head else None,  # only named when grouped
     )
     return fields(page, facts)
 

@@ -44,6 +44,7 @@ class PageFacts:
     chars_per_token: float | None = None  # on the validation split (BPE only, when the text is there)
     bits_per_char: float | None = None
     rope: bool = False           # rotary position embeddings instead of a learned position table
+    n_kv_head: int | None = None  # key/value heads with grouped-query attention, None for one per query head
 
     @property
     def approx_chars(self) -> int | None:
@@ -117,7 +118,9 @@ def shakespeare(f: PageFacts) -> dict:
     specs = [
         ("Parameters", f"{f.n_params:,}"),
         ("Architecture", f"{f.n_layer} layers, {f.n_head} heads, {f.n_embd}-wide"
-                         + (", rotary positions" if f.rope else "")),
+                         + (", rotary positions" if f.rope else "")
+                         + (f", {f.n_kv_head} shared key/value head{'s' if f.n_kv_head > 1 else ''}"
+                            if f.n_kv_head else "")),
         ("Context", f"{T} tokens, ~{f.approx_chars} characters" if f.approx_chars else f"{T} {unit}s"),
         ("Vocabulary", f"{V:,} {unit}s"),
         ("Training text", "1.1M characters"),
@@ -271,7 +274,8 @@ def malay(f: PageFacts) -> dict:
     specs = [
         ("Parameter", f"{f.n_params:,}"),
         ("Seni bina", f"{f.n_layer} lapisan, {f.n_head} kepala, lebar {f.n_embd}"
-                      + (", kedudukan berputar (RoPE)" if f.rope else "")),
+                      + (", kedudukan berputar (RoPE)" if f.rope else "")
+                      + (f", {f.n_kv_head} kepala kunci/nilai dikongsi" if f.n_kv_head else "")),
         ("Konteks", f"{T} token, ~{f.approx_chars} aksara" if f.approx_chars else f"{T} {unit}"),
         ("Kosa kata", f"{V:,} {unit}"),
         ("Teks latihan", "1.1 juta aksara"),

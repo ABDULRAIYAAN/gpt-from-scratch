@@ -6,7 +6,8 @@
 // and is pushed the rest one at a time; sessionProbs holds its next-token
 // probabilities after every token, through any re-priming (or sliding) when the window
 // fills, and sessionWindows what its attention view shows after every token: the number of
-// ids in the window, the number of weights, their sum, and the last id.
+// ids in the window, the number of weights, their sum, and the last id. kvHeads is the
+// number of key/value heads the engine built the cache for.
 const fs = require('fs');
 const path = require('path');
 const { createGPT } = require(path.join(__dirname, '..', 'web', 'engine.js'));
@@ -36,4 +37,5 @@ console.log(JSON.stringify({
   sessionProbs: runs.map(r => r.probs),
   sessionWindows: runs.map(r => r.windows),
   positions: gpt.positions,
+  kvHeads: gpt.kvHeads,
 }));
