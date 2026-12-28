@@ -25,3 +25,4 @@ checkpoints/window/
 checkpoints/malay/
 checkpoints/malay_bpe/
 checkpoints/rope/
+checkpoints/mqa/
