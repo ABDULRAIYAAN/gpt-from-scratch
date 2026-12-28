@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-29: Validate split and load input arguments in data.py
+
+Passing an empty sequence, an invalid split fraction, or an empty dataset file previously triggered downstream errors (such as zero-element tensors or division by zero during training). I added upfront argument validation in `data.py` to catch these issues immediately with clear errors.
+
+In `split_text`, inputs are now checked to ensure the sequence is non-empty, `train_frac` is a valid numeric float strictly between 0 and 1, and the resulting split leaves both training and validation sets with at least one element. In `load_dataset`, empty paths, invalid path types, directory paths, and zero-byte files are now rejected with clear error messages. I also added `load_data` and `split_data` as direct aliases.
+
+All existing data tests continue to pass, and new tests in `tests/test_data.py` verify validation on empty sequences, bad fraction types, empty partitions, invalid paths, directories, and zero-byte files.
+
 ## 2026-12-28: Grouped-query checkpoints in the browser engine
 
 **Why.** Yesterday's grouped-query attention worked everywhere in Python, but `export_web.py` still refused a grouped checkpoint, because `web/engine.js` assumed every query head had its own keys and values. This was the last open sub-step of that roadmap item that doesn't need a GPU.
