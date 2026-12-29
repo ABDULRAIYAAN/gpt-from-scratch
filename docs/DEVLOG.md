@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-30: Validate arguments and text inputs in prepare_malay
+
+**Why.** When building a training corpus from Wikipedia, invalid parameters like negative or zero character targets or non-string inputs should fail immediately with an informative message rather than failing late during string manipulation or downloading pages.
+
+**What I did.** I added type and value checks to `clean_paragraph`, `clean_article`, and `is_prose` so that non-string values raise a TypeError and non-positive length cutoffs raise a ValueError. In `build_corpus`, negative target character limits now raise a ValueError. In `main()`, I added validation for the parsed command-line flags to ensure that `--chars`, `--pages`, `--min-article-chars`, and `--min-paragraph-chars` must all be strictly positive.
+
+**Tests.** I extended `tests/test_prepare_malay.py` with tests for non-string input rejection across the cleaning helpers, non-positive paragraph length thresholds, negative target sizes in `build_corpus`, and non-positive CLI flags in `main()`.
+
 ## 2026-12-29: A third seed for grouped-query attention
 
 **Why.** Two days ago 2 key/value heads came out worse than 1 on both seeds, by 0.016-0.022 bits per character against the baseline, which made no sense to me: sharing keys between pairs of heads should cost less than sharing them between all four. I left myself a note that a third seed would show whether it held up, so today I ran it.

@@ -74,6 +74,8 @@ SPACE_BEFORE_PUNCT = re.compile(r" +([,.;:!?])")
 
 def clean_paragraph(line: str) -> str:
     """Tidy one line: one space between words, no empty brackets, no space before punctuation."""
+    if not isinstance(line, str):
+        raise TypeError(f"line must be str, got {type(line).__name__}")
     s = " ".join(line.split())
     s = EMPTY_BRACKETS.sub("", s)
     s = LEADING_COMMA.sub("(", s)
@@ -83,6 +85,10 @@ def clean_paragraph(line: str) -> str:
 
 def is_prose(paragraph: str, min_chars: int) -> bool:
     """A paragraph worth keeping: a full sentence or more, in characters the vocabulary allows."""
+    if not isinstance(paragraph, str):
+        raise TypeError(f"paragraph must be str, got {type(paragraph).__name__}")
+    if min_chars <= 0:
+        raise ValueError(f"min_chars must be positive, got {min_chars}")
     return (len(paragraph) >= min_chars
             and paragraph[-1] in ".!?"
             and set(paragraph) <= PRINTABLE_ASCII)
@@ -90,6 +96,10 @@ def is_prose(paragraph: str, min_chars: int) -> bool:
 
 def clean_article(text: str, min_paragraph_chars: int = 80) -> str:
     """The prose of one article, one paragraph per line ("" if nothing is left)."""
+    if not isinstance(text, str):
+        raise TypeError(f"text must be str, got {type(text).__name__}")
+    if min_paragraph_chars <= 0:
+        raise ValueError(f"min_paragraph_chars must be positive, got {min_paragraph_chars}")
     text = unicodedata.normalize("NFKC", text).translate(ASCII_PUNCT)  # NFKC: no-break space -> space, ² -> 2
     kept = []
     for line in text.split("\n"):
@@ -128,6 +138,8 @@ def build_corpus(pages: list[list[str]], target_chars: int) -> str:
     Stops before the first article that would take the text past target_chars, so the result is
     at most target_chars long and never ends part-way through an article.
     """
+    if target_chars < 0:
+        raise ValueError(f"target_chars must be non-negative, got {target_chars}")
     order = [page[i] for i in range(max(map(len, pages), default=0)) for page in pages if i < len(page)]
     picked, total = [], 0
     for article in order:
@@ -149,6 +161,15 @@ def main():
                    help="drop articles with less prose than this after cleaning (mostly bot-made stubs)")
     p.add_argument("--min-paragraph-chars", type=int, default=80, help="drop shorter paragraphs")
     args = p.parse_args()
+
+    if args.chars <= 0:
+        p.error(f"--chars must be positive, got {args.chars}")
+    if args.pages <= 0:
+        p.error(f"--pages must be positive, got {args.pages}")
+    if args.min_article_chars <= 0:
+        p.error(f"--min-article-chars must be positive, got {args.min_article_chars}")
+    if args.min_paragraph_chars <= 0:
+        p.error(f"--min-paragraph-chars must be positive, got {args.min_paragraph_chars}")
 
     pages, n_read, n_kept = [], 0, 0
     for i, offset in enumerate(page_offsets(args.pages)):

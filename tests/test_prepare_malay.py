@@ -8,7 +8,7 @@ import pytest
 
 import prepare_malay
 from prepare_malay import (PRINTABLE_ASCII, build_corpus, clean_article, clean_paragraph, fetch_page,
-                           page_offsets)
+                           is_prose, page_offsets)
 
 LONG = ("Kuala Lumpur ialah ibu negara Malaysia dan bandar yang paling ramai penduduk di negara itu, "
         "terletak di pertemuan Sungai Klang dan Sungai Gombak.")
@@ -80,6 +80,24 @@ def test_paragraph_rules():
     assert clean_article(LONG.replace("Malaysia", "Malaysía")) == ""  # one character outside ASCII
 
 
+def test_clean_functions_reject_non_strings():
+    for bad in (None, 123, ["line"]):
+        with pytest.raises(TypeError, match="line must be str"):
+            clean_paragraph(bad)
+        with pytest.raises(TypeError, match="text must be str"):
+            clean_article(bad)
+        with pytest.raises(TypeError, match="paragraph must be str"):
+            is_prose(bad, 80)
+
+
+def test_clean_article_and_is_prose_reject_non_positive_min_chars():
+    for bad in (0, -1, -50):
+        with pytest.raises(ValueError, match="min_paragraph_chars must be positive"):
+            clean_article(LONG, min_paragraph_chars=bad)
+        with pytest.raises(ValueError, match="min_chars must be positive"):
+            is_prose(LONG, min_chars=bad)
+
+
 def test_output_uses_only_printable_ascii_and_cleaning_again_changes_nothing():
     noisy = "\n".join([ARTICLE.split("Rujukan")[0], "Café ² \t tab " + LONG, LONG2 + "  ", " " + LONG])
     out = clean_article(noisy)
@@ -118,6 +136,11 @@ def test_build_corpus_never_goes_past_the_target():
         text = build_corpus(pages, target)
         assert len(text) - 1 <= target  # the trailing newline aside
         assert all(a in {x for page in pages for x in page} for a in text[:-1].split("\n\n") if a)
+
+
+def test_build_corpus_rejects_negative_target():
+    with pytest.raises(ValueError, match="target_chars must be non-negative"):
+        build_corpus([["prose"]], -1)
 
 
 class FakeResponse(io.BytesIO):
@@ -190,3 +213,13 @@ def test_main_refuses_to_write_a_text_much_shorter_than_asked(monkeypatch, tmp_p
     with pytest.raises(SystemExit, match="larger --pages"):
         prepare_malay.main()
     assert not out.exists()
+
+
+def test_main_rejects_non_positive_cli_arguments(monkeypatch, capsys):
+    for flag, val in [("--chars", "0"), ("--chars", "-1"), ("--pages", "0"),
+                      ("--min-article-chars", "0"), ("--min-paragraph-chars", "-10")]:
+        monkeypatch.setattr(sys, "argv", ["prepare_malay.py", flag, val])
+        with pytest.raises(SystemExit):
+            prepare_malay.main()
+        err = capsys.readouterr().err
+        assert f"{flag} must be positive" in err
