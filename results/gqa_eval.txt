@@ -1,4 +1,4 @@
-Grouped-query and multi-query attention on the main recipe, over 2 seeds (2026-12-27)
+Grouped-query and multi-query attention on the main recipe, over 3 seeds (2026-12-27; seed 2 added 2026-12-29)
 
 2-core CPU, torch 2.16.0+cu132. Each pair of runs trained side by side, one thread each (OMP_NUM_THREADS=1):
 python train.py --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500 --n-kv-head N --seed S --out checkpoints/rope/kvN/seedS
@@ -46,6 +46,45 @@ the cache size is the keys and values of all 4 layers for one full 64-character 
 The `full` architecture (6 layers, 6 heads, 384 wide, 256-token window, rotary, random weights), for scale:
 6 kv heads 10,690,625 parameters, cache 4,608 KiB; 3: 9,805,889, 2,304 KiB; 2: 9,510,977, 1,536 KiB;
 1: 9,216,065, 768 KiB.
+
+A third seed (2), added 2026-12-29, because two seeds showed 2 key/value heads doing worse than 1:
+same commands with --seed 2 --out checkpoints/rope/kvN/seed2, the pair side by side with one thread each
+(23.6 minutes for 1 kv head, 25.0 for 2), then evaluate.py on both final.pt files (default 8 s,
+--stride 1 5.5 min, --kv-cache 7.4 min, both checkpoints in one process on 2 threads). The baseline's seed 2
+is checkpoints/rope/wd02_cosine/seed2 from results/rope_wd02_eval.txt (2.219 / 2.160 / 2.160).
+
+| Key/value heads | Seed 2: default | --stride 1 | --kv-cache | Against the baseline |
+|---|---|---|---|---|
+| 4 (baseline) | 2.219 | 2.160 | 2.160 | |
+| 2 | 2.206 | 2.142 | 2.143 | -0.013 / -0.018 / -0.017 |
+| 1 (multi-query) | 2.237 | 2.177 | 2.177 | +0.018 / +0.017 / +0.017 |
+
+Over all 3 seeds (mean, seed-to-seed std; the differences are taken seed by seed from the 3-decimal scores,
+with the standard error of their mean):
+
+| Key/value heads | Default | --stride 1 | --kv-cache | Std (--kv-cache) | Against the baseline (--kv-cache) |
+|---|---|---|---|---|---|
+| 4 (baseline) | 2.222 | 2.162 | 2.163 | 0.003 | |
+| 2 | 2.230 | 2.169 | 2.170 | 0.024 | +0.017, +0.022, -0.017: mean +0.007 (se 0.012) |
+| 1 (multi-query) | 2.232 | 2.171 | 2.172 | 0.006 | +0.003, +0.007, +0.017: mean +0.009 (se 0.004) |
+
+So "2 worse than 1" does not hold up: on seed 2 the 2-head model is the best of all nine runs, 0.017 better
+than the baseline, and over three seeds 2 and 1 key/value heads cost about the same on average (+0.007 and
++0.009). What is clear is how noisy the 2-head runs are: a seed-to-seed std of 0.024, about ten times the
+baseline's. Multi-query attention is worse than the baseline on all 3 seeds and all three scores, so that
+cost stands, now at 0.003-0.018 bits per character.
+
+Why the seed-by-seed pairing is weaker here than for the weight-decay comparison: there, both runs had the
+same shapes, so the same seed drew the same starting weights and batches. A grouped model's attention
+projection has fewer rows, so it takes fewer numbers from the random generator, and from the first layer on
+the weights and every batch differ from the baseline's run of the same seed (the step-0 losses on seed 2:
+4.2148 for 1 head, 4.2799 for 2). The pairs share only the seed number, so their differences carry the full
+seed-to-seed noise.
+
+Estimated train / val loss (50 batches) at step 5000, seed 2:
+  2 kv heads: 1.3184 / 1.5357 (best estimate at step 4500, 1.5352; the full split scored the last step
+  0.010 better, 2.206 against 2.216)
+  1 kv head:  1.3410 / 1.5397 (best at step 5000)
 
 --- training log, 1 key/value head, seed 1337
 dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
@@ -127,3 +166,42 @@ step  5000 | train loss 1.3287 | val loss 1.5683 | 16.4 min | lr 1.00e-04 | grad
 done in 16.4 min | best val loss 1.5568 (step 4500)
 full validation split (111,540 chars): last step 5000 2.245 bits/char (loss 1.5562) | picked step 4500 2.258 bits/char (loss 1.5648) | last - picked -0.012
 
+--- training log, 1 key/value head, seed 2
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.71M parameters | config: small | rotary position embeddings | 1 key/value head for 4 query heads
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.2 on 704,768 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.2148 | val loss 4.2132 | 0.2 min
+step   500 | train loss 1.8076 | val loss 1.9248 | 2.3 min | lr 9.85e-04 | grad norm 1.29
+step  1000 | train loss 1.6098 | val loss 1.7727 | 4.3 min | lr 9.27e-04 | grad norm 1.23
+step  1500 | train loss 1.5398 | val loss 1.7333 | 6.6 min | lr 8.31e-04 | grad norm 1.15
+step  2000 | train loss 1.4809 | val loss 1.6630 | 8.7 min | lr 7.06e-04 | grad norm 1.13
+step  2500 | train loss 1.4487 | val loss 1.6264 | 10.6 min | lr 5.65e-04 | grad norm 1.12
+step  3000 | train loss 1.4164 | val loss 1.6079 | 12.9 min | lr 4.22e-04 | grad norm 1.14
+step  3500 | train loss 1.3782 | val loss 1.5887 | 15.7 min | lr 2.93e-04 | grad norm 1.16
+step  4000 | train loss 1.3528 | val loss 1.5664 | 18.6 min | lr 1.89e-04 | grad norm 1.20
+step  4500 | train loss 1.3506 | val loss 1.5486 | 21.0 min | lr 1.23e-04 | grad norm 1.24
+step  5000 | train loss 1.3410 | val loss 1.5397 | 23.6 min | lr 1.00e-04 | grad norm 1.28
+done in 23.6 min | best val loss 1.5397 (step 5000)
+full validation split (111,540 chars): last step 5000 2.237 bits/char (loss 1.5504) | ckpt.pt is the same step
+
+--- training log, 2 key/value heads, seed 2
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.74M parameters | config: small | rotary position embeddings | 2 key/value heads for 4 query heads
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.2 on 737,536 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.2799 | val loss 4.2779 | 0.2 min
+step   500 | train loss 1.7898 | val loss 1.8983 | 2.3 min | lr 9.85e-04 | grad norm 1.17
+step  1000 | train loss 1.6098 | val loss 1.7788 | 4.5 min | lr 9.27e-04 | grad norm 1.09
+step  1500 | train loss 1.5236 | val loss 1.7024 | 7.0 min | lr 8.31e-04 | grad norm 1.04
+step  2000 | train loss 1.4767 | val loss 1.6722 | 9.3 min | lr 7.06e-04 | grad norm 1.02
+step  2500 | train loss 1.4398 | val loss 1.6360 | 11.3 min | lr 5.65e-04 | grad norm 1.03
+step  3000 | train loss 1.3998 | val loss 1.5775 | 14.0 min | lr 4.22e-04 | grad norm 1.04
+step  3500 | train loss 1.3858 | val loss 1.5756 | 17.0 min | lr 2.93e-04 | grad norm 1.07
+step  4000 | train loss 1.3481 | val loss 1.5408 | 19.8 min | lr 1.89e-04 | grad norm 1.10
+step  4500 | train loss 1.3360 | val loss 1.5352 | 22.6 min | lr 1.23e-04 | grad norm 1.13
+step  5000 | train loss 1.3184 | val loss 1.5357 | 25.0 min | lr 1.00e-04 | grad norm 1.16
+done in 25.0 min | best val loss 1.5352 (step 4500)
+full validation split (111,540 chars): last step 5000 2.206 bits/char (loss 1.5294) | picked step 4500 2.216 bits/char (loss 1.5360) | last - picked -0.010

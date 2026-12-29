@@ -1,5 +1,25 @@
 # Devlog
 
+## 2026-12-29: A third seed for grouped-query attention
+
+**Why.** Two days ago 2 key/value heads came out worse than 1 on both seeds, by 0.016-0.022 bits per character against the baseline, which made no sense to me: sharing keys between pairs of heads should cost less than sharing them between all four. I left myself a note that a third seed would show whether it held up, so today I ran it.
+
+**What I did.** I trained the main recipe (rotary, warmup + cosine, weight decay 0.2) with `--n-kv-head 2` and `--n-kv-head 1` on seed 2, side by side with one thread each (23.6 and 25.0 minutes), and scored both `final.pt` files the three usual ways. The baseline's seed 2 was already trained for the weight decay sweep (2.219 / 2.160 / 2.160).
+
+**The numbers.** On seed 2 the 2-head model scored 2.206 bits per character (2.143 through the cache), 0.017 better than the baseline and the best of all nine runs. The multi-query model scored 2.237 (2.177), 0.017 worse. Over three seeds through the cache:
+
+| Key/value heads | Mean | Seed-to-seed std | Against the baseline, seed by seed |
+|---|---|---|---|
+| 4 (baseline) | 2.163 | 0.003 | |
+| 2 | 2.170 | 0.024 | +0.017, +0.022, -0.017 (mean +0.007, se 0.012) |
+| 1 | 2.172 | 0.006 | +0.003, +0.007, +0.017 (mean +0.009, se 0.004) |
+
+So "2 is worse than 1" was the seeds. On average 2 and 1 key/value heads cost about the same, and the real finding is how noisy the 2-head runs are, about ten times the baseline's spread. Multi-query is worse on all three seeds, so that cost holds, now 0.003-0.018.
+
+While writing it up I worked out why the seed-by-seed pairing is so much looser here than it was for weight decay. With weight decay both runs had the same shapes, so the same seed gave the same starting weights and the same batches. A grouped model's attention projection has fewer rows, so it takes fewer numbers from the random generator, and every weight after it and every batch come out different (the step-0 losses on seed 2 were 4.2148 and 4.2799). The pairs only share the seed number, so each difference carries the full seed-to-seed noise. Everything is in `results/gqa_eval.txt`, with both new training logs, and the README table now has all three seeds.
+
+**Next.** The main model keeps 4 key/value heads. If I want to know whether 2 heads is really this noisy, I'd need more seeds, or runs that start from the same weights apart from the key/value rows.
+
 ## 2026-12-29: Validate split and load input arguments in data.py
 
 Passing an empty sequence, an invalid split fraction, or an empty dataset file previously triggered downstream errors (such as zero-element tensors or division by zero during training). I added upfront argument validation in `data.py` to catch these issues immediately with clear errors.
