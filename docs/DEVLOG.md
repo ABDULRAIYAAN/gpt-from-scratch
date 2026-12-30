@@ -1,5 +1,13 @@
 # Devlog
 
+## 2026-12-31: Validate command-line options in seeds.py
+
+I added early validation for command-line options in seeds.py so that invalid inputs fail immediately with clear error messages rather than causing confusing downstream errors during training or scoring.
+
+Specifically, negative seed values are now caught before starting any training jobs, and non-positive evaluation stride values are rejected right away. Worker counts with --jobs were already required to be positive, and invalid choices for --pick are rejected by the argument parser.
+
+I updated the tests in tests/test_seeds.py to verify that non-positive worker counts, negative seeds, non-positive strides, duplicate seeds, and invalid checkpoint picks are all rejected as expected.
+
 ## 2026-12-30: Paired starting weights for grouped-query runs
 
 **Why.** Yesterday's write-up ended on a weak spot in the grouped-query comparison: a grouped model and the baseline on the same seed only shared the seed number. The smaller attention projection takes fewer numbers from the random generator, so every weight built after it and every training batch came out different, and each seed-by-seed difference carried the full seed-to-seed noise. I wanted runs that start from the same point apart from what the change itself removes.

@@ -256,8 +256,8 @@ def against(baseline: list[dict], runs: list[dict]) -> str:
 
     Two recipes that build the same model and are trained with the same seed start from the same
     weights and see the same batches and dropout masks in the same order, so part of what makes
-    one seed land higher than another can be shared by the pair. The question "is the new recipe
-    better?" is then answered directly by the difference within each pair: its mean, its spread,
+    one seed land higher than another can be shared by the pair. The question \"is the new recipe
+    better?\" is then answered directly by the difference within each pair: its mean, its spread,
     its standard error (std / sqrt(n), how far the mean would likely move with other seeds) and
     how many seeds it was better on. The baseline's own seed-to-seed std is printed next to it for
     scale; pairing helps most when that is large compared with the spread of the differences.
@@ -343,8 +343,13 @@ def main():
         p.error("--jobs must be at least 1")
     if args.threads is not None and args.threads < 1:
         p.error("--threads must be at least 1")
-    if args.seeds and len(set(args.seeds)) != len(args.seeds):
-        p.error("give each seed once: the same seed trains into the same folder")
+    if args.stride is not None and args.stride < 1:
+        p.error("--stride must be at least 1")
+    if args.seeds:
+        if any(s < 0 for s in args.seeds):
+            p.error("seeds must be non-negative")
+        if len(set(args.seeds)) != len(args.seeds):
+            p.error("give each seed once: the same seed trains into the same folder")
     if args.kv_cache and args.stride is not None:
         p.error("--kv-cache decides each prediction's context itself, so it can't be combined with --stride")
     if args.baseline and args.pick == "both":

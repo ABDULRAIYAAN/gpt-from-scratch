@@ -278,10 +278,16 @@ def test_a_failed_seed_lets_the_others_finish(tmp_path):
 
 
 def test_seeds_refuses_bad_jobs_threads_and_repeated_seeds(tmp_path):
-    for bad, message in ((["--jobs", "0"], "--jobs must be at least 1"),
-                         (["--threads", "0"], "--threads must be at least 1"),
-                         (["--seeds", "1", "1"], "give each seed once")):
-        args = bad if "--seeds" in bad else ["--seeds", "1", *bad]
+    for bad, message in (
+        (["--jobs", "0"], "--jobs must be at least 1"),
+        (["--jobs", "-1"], "--jobs must be at least 1"),
+        (["--threads", "0"], "--threads must be at least 1"),
+        (["--stride", "0"], "--stride must be at least 1"),
+        (["--seeds", "-1"], "seeds must be non-negative"),
+        (["--seeds", "1", "1"], "give each seed once"),
+        (["--ckpts", "dummy.pt", "--pick", "invalid"], "invalid choice"),
+    ):
+        args = bad if ("--seeds" in bad or "--ckpts" in bad) else ["--seeds", "1", *bad]
         result = run(args, tmp_path)
         assert result.returncode != 0
         assert message in result.stderr
