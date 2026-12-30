@@ -39,7 +39,7 @@ import torch
 
 from data import DEFAULT_PATH, get_batch, load_dataset, pick_device, split_text
 from evaluate import evaluate_text
-from model import GPT, GPTConfig, POS_EMBS
+from model import GPT, GPTConfig, POS_EMBS, paired_init_
 from tokenizer import BPETokenizer, CharTokenizer, load_tokenizer
 
 RESUME_FILE = "resume.pt"
@@ -89,6 +89,10 @@ def parse_args():
     p.add_argument("--n-kv-head", type=int, default=None,
                    help="key/value heads for grouped-query attention, each shared by n_head / n_kv_head query "
                         "heads (1 is multi-query attention); default: one per query head")
+    p.add_argument("--paired-init", action="store_true",
+                   help="draw each starting weight from its own generator seeded by --seed and the weight's name, "
+                        "then reseed, so runs of different shapes (e.g. --n-kv-head) on one seed share every weight "
+                        "they have in common, every batch and every dropout mask")
     p.add_argument("--no-full-eval", action="store_true",
                    help="don't score ckpt.pt and final.pt on the whole validation split at the end")
     p.add_argument("--resume", action="store_true",
@@ -265,6 +269,7 @@ def training_settings(args, cfg, text: str) -> dict:
         "tie_weights": args.tie_weights,
         "pos_emb": args.pos_emb,
         "n_kv_head": args.n_kv_head,
+        "paired_init": args.paired_init,
         "seed": args.seed,
         "data_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
@@ -278,6 +283,8 @@ def settings_mismatch(saved: dict, now: dict) -> list[str]:
         saved = {"decay_all": False, **saved}  # and ones from before --decay-all decayed matrices only (or used the default)
     if "n_kv_head" in now:
         saved = {"n_kv_head": None, **saved}  # and ones from before --n-kv-head gave every query head its own keys
+    if "paired_init" in now:
+        saved = {"paired_init": False, **saved}  # and ones from before --paired-init used the ordinary init
     return [f"  {k}: {saved.get(k)!r} in {RESUME_FILE}, {now.get(k)!r} now"
             for k in sorted(set(saved) | set(now)) if saved.get(k) != now.get(k)]
 
@@ -363,13 +370,23 @@ def main():
         pos_emb=args.pos_emb,
         n_kv_head=args.n_kv_head,
     )
-    model = GPT(model_cfg).to(device)
+    model = GPT(model_cfg)
+    if args.paired_init:
+        # Every weight from a generator of its own, keyed by its name, so a model of another shape
+        # (fewer key/value heads, say) starts from the same weights wherever the two have the same
+        # weight. Then reseed: building the model drew a shape-dependent amount from the global
+        # generator, and after this every batch, dropout mask and eval batch is drawn the same way
+        # whatever the model's shape, so two paired runs differ only by what the shapes change.
+        paired_init_(model, args.seed)
+        torch.manual_seed(args.seed)
+    model = model.to(device)
     print(
         f"model: {model.num_params() / 1e6:.2f}M parameters | config: {args.config}"
         + (" | embedding and output weights tied" if args.tie_weights else "")
         + (" | rotary position embeddings" if args.pos_emb == "rope" else "")
         + (f" | {model_cfg.kv_heads} key/value head{'s' if model_cfg.kv_heads > 1 else ''} for "
            f"{model_cfg.n_head} query heads" if args.n_kv_head is not None else "")
+        + (" | paired init" if args.paired_init else "")
     )
     print(f"random-guess loss would be ln({tok.vocab_size}) = {math.log(tok.vocab_size):.4f}")
 
@@ -432,6 +449,7 @@ def main():
                 "decay_all": args.decay_all,        # True: weight_decay on biases and LayerNorm too
                 # the random seed, so seeds.py can tell repeat runs of one recipe apart
                 "seed": args.seed,
+                "paired_init": args.paired_init,  # True: starting weights keyed by name (--paired-init)
             },
             path,
         )

@@ -1,0 +1,152 @@
+Paired starting weights (train.py --paired-init) for 2 key/value heads against the baseline (2026-12-30)
+
+2-core CPU, torch 2.16.0+cu132. Each pair of seeds trained side by side, one thread each (seeds.py --jobs 2):
+python seeds.py --jobs 2 --seeds 1337 1 --out checkpoints/paired/kvN --kv-cache -- --config small --pos-emb rope \
+    --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500 --paired-init [--n-kv-head 2]
+then seeds.py --ckpts checkpoints/paired/kv2/seed*/final.pt --baseline checkpoints/paired/kv4/seed*/final.pt,
+once with default windows and once with --kv-cache.
+
+With --paired-init the two runs on one seed start from the same weights everywhere except the key/value rows
+the grouped model doesn't have (its key/value heads are the baseline's heads 0 and 2), and draw the same
+training batches, dropout masks and evaluation batches. Without it they share only the seed number.
+
+Bits per character of the last step on the full validation split (111,540 characters):
+
+| Key/value heads | Init | Seed 1337 | Seed 1 | Through the cache: seed 1337 | Seed 1 |
+|---|---|---|---|---|---|
+| 4 (baseline) | ordinary (results/gqa_eval.txt) | 2.222 | 2.226 | 2.163 | 2.165 |
+| 2 | ordinary (results/gqa_eval.txt) | 2.238 | 2.245 | 2.180 | 2.187 |
+| 4 (baseline) | paired | 2.226 | 2.237 | 2.166 | 2.179 |
+| 2 | paired | 2.232 | 2.233 | 2.171 | 2.171 |
+
+2 key/value heads against the baseline, seed by seed (default / --kv-cache):
+  ordinary init: +0.016 / +0.017 on seed 1337, +0.019 / +0.022 on seed 1 (and -0.013 / -0.017 on seed 2)
+  paired init:   +0.006 / +0.005 on seed 1337, -0.004 / -0.008 on seed 1
+  paired, over 2 seeds: mean +0.001 (std 0.007, se 0.005) with windows, -0.002 (std 0.009, se 0.007) through the cache
+
+The paired baseline's own seed-to-seed std over these two seeds is 0.008 (windows) and 0.009 (cache), against
+0.003 for the ordinary baseline over three seeds: its seed 1 run came out 0.014 worse through the cache than the
+ordinary seed 1 run of the same recipe, so the starting draw alone moves this recipe by about that much.
+
+Estimated train / val loss (50 batches) at each evaluation. Paired runs on one seed use the same batches,
+so the gap between them at a step is the models' difference, not a different sample:
+
+== checkpoints/paired/kv2/seed1/train_log.txt
+step     0 | train loss 4.1216 | val loss 4.1212 | 0.1 min
+step   500 | train loss 1.8008 | val loss 1.9272 | 1.8 min | lr 9.85e-04 | grad norm 1.10
+step  1000 | train loss 1.6128 | val loss 1.7936 | 3.6 min | lr 9.27e-04 | grad norm 1.07
+step  1500 | train loss 1.5350 | val loss 1.7084 | 5.2 min | lr 8.31e-04 | grad norm 1.03
+step  2000 | train loss 1.4907 | val loss 1.6719 | 6.8 min | lr 7.06e-04 | grad norm 1.01
+step  2500 | train loss 1.4365 | val loss 1.6227 | 8.4 min | lr 5.65e-04 | grad norm 1.01
+step  3000 | train loss 1.4032 | val loss 1.6145 | 10.0 min | lr 4.22e-04 | grad norm 1.03
+step  3500 | train loss 1.3865 | val loss 1.5887 | 11.6 min | lr 2.93e-04 | grad norm 1.06
+step  4000 | train loss 1.3646 | val loss 1.5648 | 13.3 min | lr 1.89e-04 | grad norm 1.09
+step  4500 | train loss 1.3442 | val loss 1.5601 | 15.2 min | lr 1.23e-04 | grad norm 1.13
+step  5000 | train loss 1.3286 | val loss 1.5510 | 17.0 min | lr 1.00e-04 | grad norm 1.16
+full validation split (111,540 chars): last step 5000 2.233 bits/char (loss 1.5477) | ckpt.pt is the same step
+
+== checkpoints/paired/kv2/seed1337/train_log.txt
+step     0 | train loss 4.1679 | val loss 4.1675 | 0.1 min
+step   500 | train loss 1.7994 | val loss 1.9094 | 1.9 min | lr 9.85e-04 | grad norm 1.16
+step  1000 | train loss 1.6214 | val loss 1.7786 | 3.7 min | lr 9.27e-04 | grad norm 1.10
+step  1500 | train loss 1.5281 | val loss 1.7194 | 5.3 min | lr 8.31e-04 | grad norm 1.05
+step  2000 | train loss 1.4784 | val loss 1.6970 | 6.9 min | lr 7.06e-04 | grad norm 1.02
+step  2500 | train loss 1.4480 | val loss 1.6530 | 8.5 min | lr 5.65e-04 | grad norm 1.02
+step  3000 | train loss 1.3963 | val loss 1.5976 | 10.0 min | lr 4.22e-04 | grad norm 1.04
+step  3500 | train loss 1.3926 | val loss 1.5849 | 11.6 min | lr 2.93e-04 | grad norm 1.06
+step  4000 | train loss 1.3597 | val loss 1.5713 | 13.3 min | lr 1.89e-04 | grad norm 1.09
+step  4500 | train loss 1.3398 | val loss 1.5476 | 15.0 min | lr 1.23e-04 | grad norm 1.13
+step  5000 | train loss 1.3412 | val loss 1.5635 | 16.8 min | lr 1.00e-04 | grad norm 1.16
+full validation split (111,540 chars): last step 5000 2.232 bits/char (loss 1.5468) | picked step 4500 2.242 bits/char (loss 1.5542) | last - picked -0.011
+
+== checkpoints/paired/kv4/seed1/train_log.txt
+step     0 | train loss 4.1632 | val loss 4.1595 | 0.1 min
+step   500 | train loss 1.7985 | val loss 1.9243 | 2.4 min | lr 9.85e-04 | grad norm 1.00
+step  1000 | train loss 1.6127 | val loss 1.7989 | 4.3 min | lr 9.27e-04 | grad norm 0.90
+step  1500 | train loss 1.5420 | val loss 1.7261 | 6.3 min | lr 8.31e-04 | grad norm 0.87
+step  2000 | train loss 1.4907 | val loss 1.6770 | 8.4 min | lr 7.06e-04 | grad norm 0.87
+step  2500 | train loss 1.4438 | val loss 1.6326 | 10.7 min | lr 5.65e-04 | grad norm 0.88
+step  3000 | train loss 1.4073 | val loss 1.6262 | 12.8 min | lr 4.22e-04 | grad norm 0.90
+step  3500 | train loss 1.3886 | val loss 1.5948 | 14.8 min | lr 2.93e-04 | grad norm 0.93
+step  4000 | train loss 1.3674 | val loss 1.5742 | 16.6 min | lr 1.89e-04 | grad norm 0.96
+step  4500 | train loss 1.3479 | val loss 1.5663 | 18.3 min | lr 1.23e-04 | grad norm 1.00
+step  5000 | train loss 1.3338 | val loss 1.5527 | 20.0 min | lr 1.00e-04 | grad norm 1.03
+full validation split (111,540 chars): last step 5000 2.237 bits/char (loss 1.5507) | ckpt.pt is the same step
+
+== checkpoints/paired/kv4/seed1337/train_log.txt
+step     0 | train loss 4.1885 | val loss 4.1845 | 0.1 min
+step   500 | train loss 1.7995 | val loss 1.9066 | 2.5 min | lr 9.85e-04 | grad norm 1.10
+step  1000 | train loss 1.6229 | val loss 1.7825 | 4.5 min | lr 9.27e-04 | grad norm 1.01
+step  1500 | train loss 1.5274 | val loss 1.7259 | 6.6 min | lr 8.31e-04 | grad norm 0.96
+step  2000 | train loss 1.4761 | val loss 1.7034 | 8.7 min | lr 7.06e-04 | grad norm 0.95
+step  2500 | train loss 1.4484 | val loss 1.6498 | 10.8 min | lr 5.65e-04 | grad norm 0.95
+step  3000 | train loss 1.3937 | val loss 1.5956 | 13.0 min | lr 4.22e-04 | grad norm 0.97
+step  3500 | train loss 1.3892 | val loss 1.5814 | 15.0 min | lr 2.93e-04 | grad norm 0.99
+step  4000 | train loss 1.3528 | val loss 1.5718 | 16.8 min | lr 1.89e-04 | grad norm 1.03
+step  4500 | train loss 1.3350 | val loss 1.5440 | 18.4 min | lr 1.23e-04 | grad norm 1.06
+step  5000 | train loss 1.3336 | val loss 1.5611 | 20.2 min | lr 1.00e-04 | grad norm 1.09
+full validation split (111,540 chars): last step 5000 2.226 bits/char (loss 1.5429) | picked step 4500 2.238 bits/char (loss 1.5516) | last - picked -0.013
+
+== seeds.py --baseline output (default windows)
+
+scoring 2 run(s) on the validation split (111,540 characters)
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/paired/kv2/seed1/final.pt` | 1 | 5000 | 1.5477 | 2.233 |
+| `checkpoints/paired/kv2/seed1337/final.pt` | 1337 | 5000 | 1.5468 | 2.232 |
+
+bits/char over 2 runs: mean 2.232 | std 0.001 | range 2.232 - 2.233 (0.001)
+loss/token over 2 runs: mean 1.5472 | std 0.0006 | range 1.5468 - 1.5477 (0.0009)
+
+Baseline:
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/paired/kv4/seed1/final.pt` | 1 | 5000 | 1.5507 | 2.237 |
+| `checkpoints/paired/kv4/seed1337/final.pt` | 1337 | 5000 | 1.5429 | 2.226 |
+
+bits/char over 2 runs: mean 2.232 | std 0.008 | range 2.226 - 2.237 (0.011)
+loss/token over 2 runs: mean 1.5468 | std 0.0055 | range 1.5429 - 1.5507 (0.0078)
+
+Runs against the baseline, seed by seed:
+
+| Seed | Baseline | Bits/char (baseline) | Run | Bits/char (run) | Run - baseline |
+|---|---|---|---|---|---|
+| 1 | `checkpoints/paired/kv4/seed1` | 2.237 | `checkpoints/paired/kv2/seed1` | 2.233 | -0.004 |
+| 1337 | `checkpoints/paired/kv4/seed1337` | 2.226 | `checkpoints/paired/kv2/seed1337` | 2.232 | +0.006 |
+
+run - baseline over 2 seeds: mean +0.001 | std 0.007 | standard error 0.005 | run lower in 1, higher in 1, equal in 0
+for scale, the baseline's own seed-to-seed std over these seeds is 0.008
+
+== seeds.py --baseline output (--kv-cache)
+
+scoring 2 run(s) on the validation split (111,540 characters) through the key/value cache
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/paired/kv2/seed1/final.pt` | 1 | 5000 | 1.5046 | 2.171 |
+| `checkpoints/paired/kv2/seed1337/final.pt` | 1337 | 5000 | 1.5049 | 2.171 |
+
+bits/char over 2 runs: mean 2.171 | std 0.000 | range 2.171 - 2.171 (0.001)
+loss/token over 2 runs: mean 1.5047 | std 0.0002 | range 1.5046 - 1.5049 (0.0003)
+
+Baseline:
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/paired/kv4/seed1/final.pt` | 1 | 5000 | 1.5104 | 2.179 |
+| `checkpoints/paired/kv4/seed1337/final.pt` | 1337 | 5000 | 1.5015 | 2.166 |
+
+bits/char over 2 runs: mean 2.173 | std 0.009 | range 2.166 - 2.179 (0.013)
+loss/token over 2 runs: mean 1.5059 | std 0.0063 | range 1.5015 - 1.5104 (0.0089)
+
+Runs against the baseline, seed by seed:
+
+| Seed | Baseline | Bits/char (baseline) | Run | Bits/char (run) | Run - baseline |
+|---|---|---|---|---|---|
+| 1 | `checkpoints/paired/kv4/seed1` | 2.179 | `checkpoints/paired/kv2/seed1` | 2.171 | -0.008 |
+| 1337 | `checkpoints/paired/kv4/seed1337` | 2.166 | `checkpoints/paired/kv2/seed1337` | 2.171 | +0.005 |
+
+run - baseline over 2 seeds: mean -0.002 | std 0.009 | standard error 0.007 | run lower in 1, higher in 1, equal in 0
+for scale, the baseline's own seed-to-seed std over these seeds is 0.009

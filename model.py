@@ -18,6 +18,7 @@ head's queries and keys by an angle that grows with position, so attention score
 only on how far apart two tokens are.
 """
 
+import hashlib
 from dataclasses import dataclass
 
 import torch
@@ -540,3 +541,64 @@ class GPT(nn.Module):
             idx_next = self._sample(logits, temperature, top_k, top_p)  # (B, 1)
             idx = torch.cat((idx, idx_next), dim=1)
         return idx
+
+
+def _paired_generator(seed: int, *key) -> torch.Generator:
+    """A CPU generator seeded from the run's seed and a name, the same in every process.
+
+    Python's hash() changes between runs, so the name goes through SHA-256 instead.
+    """
+    digest = hashlib.sha256("/".join(str(part) for part in (seed, *key)).encode("utf-8")).digest()
+    return torch.Generator().manual_seed(int.from_bytes(digest[:8], "little") & (2**63 - 1))
+
+
+def paired_init_(model: GPT, seed: int) -> GPT:
+    """Re-draw the starting weights so they depend on each weight's name, not on the model's shape.
+
+    The ordinary init draws every weight from one random stream in the order the modules were
+    built. A grouped-query model's attention projection has fewer rows, so it takes fewer numbers
+    from that stream, and every weight built after it starts differently from the baseline's
+    even with the same seed. Here each weight matrix gets its own generator, seeded by
+    (seed, parameter name), so two models of different shapes share every weight they have in
+    common: the embeddings, the feed-forward layers, the output layer and, in attention, the
+    output projection and every query head.
+
+    The fused (C + 2 x nkv x H, C) projection is drawn one head at a time, with a generator per
+    (name, part, head). Query head h is always drawn as head h. Key/value head g, shared by query
+    heads g*group .. (g+1)*group - 1, is drawn as the baseline's head g*group, the first query
+    head of its group: with 1 key/value head it gets head 0's keys and values, with 2 the keys
+    and values of heads 0 and 2. So grouping keeps some of the baseline's key/value heads and
+    drops the rest, and nothing else about the starting point changes.
+
+    The distribution is the one _init_weights uses, normal(0, 0.02) for Linear and Embedding
+    weights; biases stay at zero and LayerNorm at ones and zeros, which need no random numbers.
+    A tied output layer is the embedding's tensor, so it is drawn once, as the embedding.
+    Changes the model in place and returns it.
+    """
+    std = 0.02
+    seen = set()
+    with torch.no_grad():
+        for module_name, module in model.named_modules():
+            if not isinstance(module, (nn.Linear, nn.Embedding)) or id(module.weight) in seen:
+                continue
+            seen.add(id(module.weight))
+            name = f"{module_name}.weight"
+            w = module.weight
+            if isinstance(module, nn.Linear) and module_name.endswith(".sa.qkv"):
+                attn = model.blocks[int(module_name.split(".")[1])].sa
+                H, nh, nkv = attn.head_size, attn.n_head, attn.n_kv_head
+                group = nh // nkv
+                C = nh * H
+                rows = []
+                for h in range(nh):  # (H, C) each, rows [0:C) of the projection
+                    rows.append(torch.empty(H, w.shape[1]).normal_(0.0, std, generator=_paired_generator(seed, name, "query", h)))
+                for part in ("key", "value"):  # (H, C) each, nkv heads after the queries
+                    for g in range(nkv):
+                        rows.append(torch.empty(H, w.shape[1]).normal_(
+                            0.0, std, generator=_paired_generator(seed, name, part, g * group)))
+                full = torch.cat(rows)  # (C + 2 x nkv x H, C)
+                assert full.shape == w.shape and C == model.config.n_embd
+                w.copy_(full)
+            else:
+                w.copy_(torch.empty(w.shape).normal_(0.0, std, generator=_paired_generator(seed, name)))
+    return model
