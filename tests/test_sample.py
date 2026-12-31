@@ -139,6 +139,7 @@ def test_sample_main_seed_reproducibility(capsys):
 
     assert out1 == out2
 
+
 def test_sample_main_ckpt_flag(capsys):
     main(["--ckpt", "checkpoints/ckpt.pt", "--tokens", "5", "--prompt", "H", "--seed", "42"])
     out = capsys.readouterr().out

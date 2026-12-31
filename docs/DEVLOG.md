@@ -1,5 +1,11 @@
 # Devlog
 
+## 2027-01-01: Validate CLI arguments in sample.py
+
+**Why.** `sample.py` accepted command-line arguments directly into generation without checking bounds. Passing a negative token count, negative temperature, zero sample count, invalid top-p, or a missing checkpoint path would either crash deep inside PyTorch execution or fail silently.
+
+**What I did.** I added `validate_args` to `sample.py` and hooked it into `parse_args` so invalid inputs trigger standard argparse error messages with exit code 2. The validator checks that temperature and token count are non-negative, sample count and top-k are at least 1 when set, seed is non-negative when provided, top-p satisfies the probability range via `check_top_p`, and the checkpoint file exists. I also added unit tests covering valid parsing, each validation error condition, CLI error handling, and end-to-end sampling.
+
 ## 2026-12-31: Paired starting weights for multi-query attention
 
 **Why.** Yesterday's paired runs left two open questions: does `--paired-init` actually make a seed-by-seed difference less noisy, and does it change the multi-query result? Multi-query (1 key/value head) only had ordinary-init numbers, where it shared nothing with the baseline but the seed number.
