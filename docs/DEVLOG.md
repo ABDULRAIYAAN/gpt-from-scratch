@@ -1,5 +1,15 @@
 # Devlog
 
+## 2026-12-31: Paired starting weights for multi-query attention
+
+**Why.** Yesterday's paired runs left two open questions: does `--paired-init` actually make a seed-by-seed difference less noisy, and does it change the multi-query result? Multi-query (1 key/value head) only had ordinary-init numbers, where it shared nothing with the baseline but the seed number.
+
+**What I did.** I trained the main recipe (rotary, warmup + cosine, weight decay 0.2) with `--n-kv-head 1 --paired-init` on seeds 1337 and 1, side by side with one thread each (18.7 and 18.8 minutes). With one key/value head, that head is the baseline's head 0, so the two models differ only in the key/value rows the multi-query model doesn't have. The paired baselines aren't committed, so I trained them again too. They came out exactly as yesterday: the same estimated loss at every evaluation and the same full-split scores, which is a nice check that a paired run is reproducible from its seed. Then I ran `seeds.py --baseline` with default windows and through the cache.
+
+**The numbers.** Through the cache the multi-query model scored 2.179 on seed 1337 and 2.177 on seed 1, against the baseline's 2.166 and 2.179: +0.013 and -0.002 (mean +0.005, standard error 0.008). With default windows it was +0.010 and +0.000. With the ordinary init the same seed numbers had given +0.003 and +0.007, so this time pairing made the two differences further apart (0.015 against 0.004), not closer. Together with the 2-head result, where pairing pulled the two seeds together, my reading is that pairing removes the starting draw as a source of noise, but training itself still pulls two nearly identical models apart by about 0.01 bits per character. The estimated losses show this too: on seed 1337 the multi-query model was ahead at step 2000 on the very same batches and behind from step 2500. Over all five multi-query pairs I have (three ordinary, two paired), it is worse than the baseline on four, by 0.008 bits per character on average with a standard error of 0.003. So the earlier conclusion holds: a small, real cost for a quarter of the cache. Everything is in `results/paired_mqa_eval.txt`, and the README's paired table now has the multi-query rows.
+
+**Next.** Two seeds per recipe isn't enough to measure a 0.005-0.01 effect here, paired or not. A cheaper way to cut the noise might be averaging the last few checkpoints of each run instead of training more seeds.
+
 ## 2026-12-31: Validate command-line options in seeds.py
 
 I added early validation for command-line options in seeds.py so that invalid inputs fail immediately with clear error messages rather than causing confusing downstream errors during training or scoring.

@@ -156,8 +156,12 @@ The grouped-query comparison above had a weak spot: a grouped model and the base
 | 2 | ordinary | 2.238 | 2.245 | 2.180 | 2.187 | +0.017, +0.022 |
 | 4 (baseline) | paired | 2.226 | 2.237 | 2.166 | 2.179 | |
 | 2 | paired | 2.232 | 2.233 | 2.171 | 2.171 | +0.005, -0.008 |
+| 1 (multi-query) | ordinary | 2.227 | 2.233 | 2.166 | 2.172 | +0.003, +0.007 |
+| 1 (multi-query) | paired | 2.236 | 2.237 | 2.179 | 2.177 | +0.013, -0.002 |
 
 From paired starts the 2-head model lands within 0.008 bits per character of the baseline on both seeds, instead of 0.017-0.022 worse, and over the two seeds the difference is -0.002 through the cache (standard error 0.007) and +0.001 with default windows (0.005). So on these seeds the gap from the ordinary init was mostly the different starting draw, and paired runs find no cost to sharing keys and values between pairs of heads. Two seeds can't show that the noise is smaller in general, though: the paired baseline's seed 1 run came out 0.014 worse than the ordinary seed 1 run of the same recipe, which is how much the starting draw alone can move this recipe. Because paired runs score the same evaluation batches, their estimated losses during training also track each other closely (1.5476 against 1.5440 at step 4500 on seed 1337). The tables and all four training logs are in [`results/paired_gqa_eval.txt`](results/paired_gqa_eval.txt).
+
+I then ran the same check for multi-query attention, 1 key/value head (its one head is the baseline's head 0), on the same two seeds. The paired baseline, trained again because checkpoints aren't committed, came out exactly as before, step for step. Here pairing didn't tighten anything: through the cache multi-query cost 0.013 bits per character on seed 1337 and gained 0.002 on seed 1, two differences 0.015 apart, where the ordinary init gave +0.003 and +0.007 on the same seed numbers. So with only one weight block different and the same batches and dropout masks, two seeds still disagree by more than the effect, and pairing alone isn't enough to make two-seed comparisons trustworthy at this size. Putting all five multi-query pairs together (three ordinary, two paired), it is worse than the baseline on four, by 0.008 bits per character on average (standard error 0.003), which agrees with the ordinary-init result: a small, real cost for a quarter of the cache. The table, both new training logs and the estimated losses step by step are in [`results/paired_mqa_eval.txt`](results/paired_mqa_eval.txt).
 
 ### Seed-to-seed spread
 
@@ -723,6 +727,7 @@ gpt-from-scratch/
   - [x] Run grouped checkpoints in the browser engine (`web/engine.js` caches only the shared key/value heads; `export_web.py` now takes grouped checkpoints)
   - [x] Add a third seed to check why 2 key/value heads did worse than 1 (it was the seeds: on seed 2 the 2-head model beat the baseline by 0.017, and over 3 seeds its seed-to-seed std is 0.024, about ten times the baseline's)
   - [x] Start grouped runs from the same weights and batches as the baseline (`train.py --paired-init`; over seeds 1337 and 1, 2 key/value heads land within 0.008 of the baseline on both, -0.002 on average through the cache, instead of +0.017 and +0.022)
+  - [x] Repeat the paired check for multi-query attention (1 key/value head: +0.013 and -0.002 through the cache, so pairing didn't tighten the two-seed difference; over all five multi-query pairs it costs 0.008 bits per character, se 0.003)
 - [x] Seed-to-seed spread of the `small` config (`seeds.py`; std of 0.009-0.010 bits per character over 3 seeds, schedule gain 2.0% averaged over 4)
   - [x] Train several seeds at once (`seeds.py --jobs 2`, one thread each: a pair of seeds in 16.6 minutes instead of about 23 one after the other)
 - [x] Keep the last step as well as the best-estimated one (`final.pt`, `seeds.py --pick both`; the last step was 0.011 bits per character better in all 4 runs where they differed)
