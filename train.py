@@ -13,11 +13,17 @@ Usage:
     python train.py --config small --weight-decay 0.1                     # decay weight matrices only
     python train.py --config small --weight-decay 0.1 --decay-all         # ... or every parameter
     python train.py --config full --out checkpoints/full --resume         # continue an interrupted run
+    python train.py --config small --ema 0.99 0.999                       # also keep averages of the weights
 
 Two checkpoints are written to --out: ckpt.pt holds the step with the best estimated validation
 loss, final.pt the weights after the last step. When training ends, both are scored on the whole
 validation split (the same exact number evaluate.py prints), and the score is saved in each
 checkpoint under "val_full". --no-full-eval skips that, e.g. for a very large validation text.
+
+--ema DECAY [DECAY ...] also keeps an exponential moving average of the weights for each decay,
+updated after every step, and saves it at the end as ema-DECAY.pt (scored on the full split too).
+The average is plain arithmetic on the weights, so it doesn't change the run: final.pt, ckpt.pt
+and the sample come out exactly as they would without --ema.
 
 At every evaluation before the last, train.py also writes resume.pt: the weights, the AdamW
 state, the random number generators and the step it got to. If a run is cut off (a Colab session
@@ -93,6 +99,10 @@ def parse_args():
                    help="draw each starting weight from its own generator seeded by --seed and the weight's name, "
                         "then reseed, so runs of different shapes (e.g. --n-kv-head) on one seed share every weight "
                         "they have in common, every batch and every dropout mask")
+    p.add_argument("--ema", type=float, nargs="+", default=None, metavar="DECAY",
+                   help="also keep an exponential moving average of the weights with each of these decays "
+                        "(e.g. 0.99 0.999), saved as ema-DECAY.pt next to final.pt; it draws no random numbers, "
+                        "so the run trains exactly the weights it would without it")
     p.add_argument("--no-full-eval", action="store_true",
                    help="don't score ckpt.pt and final.pt on the whole validation split at the end")
     p.add_argument("--resume", action="store_true",
@@ -239,6 +249,86 @@ def full_validation(model, model_cfg, tok, val_text, out_dir, best_step, last_st
     return {"final": final, "best": best}
 
 
+def check_ema_decays(decays) -> list[float]:
+    """The --ema decays, checked: each strictly between 0 and 1, no repeats, in the order given."""
+    if decays is None:
+        return []
+    for d in decays:
+        if not 0.0 < d < 1.0:
+            raise ValueError(f"an EMA decay must be strictly between 0 and 1, got {d:g}")
+    if len(set(decays)) != len(decays):
+        raise ValueError(f"EMA decays must not repeat, got {' '.join(f'{d:g}' for d in decays)}")
+    return list(decays)
+
+
+def ema_filename(decay: float) -> str:
+    """Where the average with this decay is saved: ema-0.999.pt for 0.999."""
+    return f"ema-{decay:g}.pt"
+
+
+def ema_beta(decay: float, n: int) -> float:
+    """How much of the running average to keep at optimiser step n (1, 2, ...).
+
+    The exponential moving average after n steps is meant to be
+
+        avg_n = sum_{k=1..n} (1 - d) * d^(n-k) * w_k  /  (1 - d^n)
+
+    where w_k are the weights after step k and d is the decay: the newest step weighs most and
+    each older one d times less, so the average covers roughly the last 1 / (1 - d) steps (100
+    for 0.99, 1,000 for 0.999). Dividing by (1 - d^n), which is what the weights add up to, is
+    Adam's bias correction: without it a fresh average would be pulled towards zero (or towards
+    the random starting weights, if it started from them). Written as an update of the average
+    itself, avg_n = beta * avg_{n-1} + (1 - beta) * w_n with
+
+        beta = d * (1 - d^(n-1)) / (1 - d^n)
+
+    which is 0 at the first step (the average starts as the first step's weights) and rises
+    towards d as n grows.
+    """
+    if n < 1:
+        raise ValueError(f"EMA steps count from 1, got {n}")
+    return decay * (1.0 - decay ** (n - 1)) / (1.0 - decay ** n)
+
+
+@torch.no_grad()
+def update_ema(ema_model, model, decay: float, n: int):
+    """Fold the weights after optimiser step n into ema_model's running average, in place.
+
+    Every parameter, (vocab, C) embedding down to (C,) LayerNorm gain, is averaged the same way:
+    ema = beta * ema + (1 - beta) * w, i.e. lerp towards w by (1 - beta). named_parameters()
+    lists a tied embedding/output matrix once, and ema_model, a deepcopy, ties its own the same
+    way, so it is averaged once too. Plain arithmetic, no random numbers.
+    """
+    weight = 1.0 - ema_beta(decay, n)
+    for p_ema, p in zip(ema_model.parameters(), model.parameters()):
+        p_ema.lerp_(p.detach(), weight)
+
+
+def ema_validation(ema_models, tok, val_text, out_dir, final_result):
+    """Score every ema-DECAY.pt on the whole validation split and save the score in each file.
+
+    The same evaluate_text as full_validation, so the numbers line up with final.pt's. Returns
+    [{"decay", "loss", "bits_per_char", "chars", "vs_final"}] in the order of the decays, where
+    vs_final is the average's bits per character minus the last step's (negative: it helped).
+    """
+    results = []
+    for decay, ema_model in ema_models.items():
+        r = evaluate_text(ema_model, tok, val_text)
+        path = os.path.join(out_dir, ema_filename(decay))
+        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        ckpt["val_full"] = {"loss": r["loss"], "bits_per_char": r["bits_per_char"], "chars": r["chars"],
+                            "stride": ema_model.config.block_size}
+        torch.save(ckpt, path)
+        results.append({"decay": decay, **r, "vs_final": r["bits_per_char"] - final_result["bits_per_char"]})
+    return results
+
+
+def ema_validation_line(r) -> str:
+    """One line for the training log per average: its exact score and how it compares with the last step."""
+    return (f"EMA {r['decay']:g} ({ema_filename(r['decay'])}): {r['bits_per_char']:.3f} bits/char "
+            f"(loss {r['loss']:.4f}) | EMA - last step {r['vs_final']:+.4f}")
+
+
 def full_validation_line(full, n_chars):
     """One line for the training log: the exact validation score of the last and the picked step."""
     f, b = full["final"], full["best"]
@@ -270,6 +360,7 @@ def training_settings(args, cfg, text: str) -> dict:
         "pos_emb": args.pos_emb,
         "n_kv_head": args.n_kv_head,
         "paired_init": args.paired_init,
+        "ema": check_ema_decays(args.ema) or None,  # the averages resume.pt carries
         "seed": args.seed,
         "data_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
@@ -285,6 +376,8 @@ def settings_mismatch(saved: dict, now: dict) -> list[str]:
         saved = {"n_kv_head": None, **saved}  # and ones from before --n-kv-head gave every query head its own keys
     if "paired_init" in now:
         saved = {"paired_init": False, **saved}  # and ones from before --paired-init used the ordinary init
+    if "ema" in now:
+        saved = {"ema": None, **saved}  # and ones from before --ema kept no average
     return [f"  {k}: {saved.get(k)!r} in {RESUME_FILE}, {now.get(k)!r} now"
             for k in sorted(set(saved) | set(now)) if saved.get(k) != now.get(k)]
 
@@ -316,6 +409,10 @@ def main():
             cfg[k] = override
     if args.n_kv_head is not None and (args.n_kv_head < 1 or cfg["n_head"] % args.n_kv_head != 0):
         raise SystemExit(f"--n-kv-head must be a positive divisor of n_head ({cfg['n_head']}), got {args.n_kv_head}")
+    try:
+        ema_decays = check_ema_decays(args.ema)
+    except ValueError as e:
+        raise SystemExit(f"--ema: {e}")
 
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
@@ -388,6 +485,9 @@ def main():
            f"{model_cfg.n_head} query heads" if args.n_kv_head is not None else "")
         + (" | paired init" if args.paired_init else "")
     )
+    if ema_decays:
+        print("weight averages (EMA): " + ", ".join(
+            f"decay {d:g} (about the last {1 / (1 - d):,.0f} steps) -> {ema_filename(d)}" for d in ema_decays))
     print(f"random-guess loss would be ln({tok.vocab_size}) = {math.log(tok.vocab_size):.4f}")
 
     if args.decay_all and args.weight_decay is None:
@@ -417,6 +517,15 @@ def main():
         print(f"resuming from step {start_it} of {cfg['max_iters']} "
               f"({resume['elapsed'] / 60:.1f} min trained so far, {resume_path})")
 
+    # One averaged copy of the model per decay. deepcopy, not GPT(model_cfg), so building it draws
+    # no random numbers; after the first step update_ema makes it the first step's weights anyway.
+    ema_models = {}
+    for d in ema_decays:
+        ema_models[d] = copy.deepcopy(model).eval()
+        ema_models[d].requires_grad_(False)
+        if resume is not None:
+            ema_models[d].load_state_dict(resume["ema"][f"{d:g}"])
+
     # ---- training loop ----
     if device == "cuda":
         hardware = torch.cuda.get_device_name()
@@ -425,10 +534,11 @@ def main():
     else:
         hardware = device.upper()
 
-    def save_checkpoint(path, step, val_loss, elapsed):
+    def save_checkpoint(path, step, val_loss, elapsed, weights=None, ema_decay=None):
+        """weights: the model to save, the one being trained unless given (an EMA copy)."""
         torch.save(
             {
-                "model": model.state_dict(),
+                "model": (weights if weights is not None else model).state_dict(),
                 "model_config": asdict(model_cfg),
                 "tokenizer": tok.state(),
                 # the character list on its own too, as checkpoints from before BPE support stored it
@@ -450,6 +560,7 @@ def main():
                 # the random seed, so seeds.py can tell repeat runs of one recipe apart
                 "seed": args.seed,
                 "paired_init": args.paired_init,  # True: starting weights keyed by name (--paired-init)
+                "ema_decay": ema_decay,  # None: the trained weights; a decay: their moving average (--ema)
             },
             path,
         )
@@ -474,6 +585,9 @@ def main():
                 "elapsed": elapsed,
                 "settings": settings,
                 "tokenizer": tok.state(),
+                # the running averages, keyed by decay as text ("0.999"); the step count they need
+                # for bias correction is `step` itself
+                **({"ema": {f"{d:g}": m.state_dict() for d, m in ema_models.items()}} if ema_models else {}),
             },
             tmp,
         )
@@ -492,6 +606,8 @@ def main():
         # The eval at the step it resumes from already ran (and is in history) before the cut-off.
         is_eval = it % cfg["eval_interval"] == 0 or it == cfg["max_iters"]
         if is_eval and not (resume is not None and it == start_it):
+            if ema_models and it == cfg["max_iters"]:
+                before_eval = rng_state(device)  # so the averages can be estimated on the very same batches
             losses = estimate_loss(model, splits, cfg, device)
             elapsed = time.time() - t0
             extra = ""
@@ -516,6 +632,18 @@ def main():
                 # learning rate the last step should be the better model; evaluate.py can score
                 # both on the whole validation split (seeds.py --pick both does it for a sweep).
                 save_checkpoint(os.path.join(args.out, "final.pt"), it, losses["val"], elapsed)
+                if ema_models:
+                    # Estimate each average on the batches the last step was just estimated on, then
+                    # put the random state back, so the sample written after training is unchanged.
+                    after_eval = rng_state(device)
+                    for d, ema_model in ema_models.items():
+                        set_rng_state(before_eval, device)
+                        ema_losses = estimate_loss(ema_model, splits, cfg, device)
+                        print(f"EMA {d:g}: train loss {ema_losses['train']:.4f} | val loss {ema_losses['val']:.4f} "
+                              f"(the same batches as step {it})")
+                        save_checkpoint(os.path.join(args.out, ema_filename(d)), it, ema_losses["val"], elapsed,
+                                        weights=ema_model, ema_decay=d)
+                    set_rng_state(after_eval, device)
                 break
             save_resume_state(it, elapsed)
             if args.stop_at is not None and it >= args.stop_at:
@@ -538,6 +666,8 @@ def main():
             )
         grad_norms.append(norm.item())
         optimizer.step()
+        for d, ema_model in ema_models.items():
+            update_ema(ema_model, model, d, it + 1)  # it + 1 optimiser steps taken so far
 
     if os.path.exists(resume_path):
         os.remove(resume_path)  # the run is complete; ckpt.pt and final.pt are what's left to use
@@ -548,6 +678,8 @@ def main():
     if not args.no_full_eval:
         full = full_validation(model, model_cfg, tok, val_text, args.out, best_step, cfg["max_iters"], device)
         print(full_validation_line(full, len(val_text)))
+        for r in ema_validation(ema_models, tok, val_text, args.out, full["final"]):
+            print(ema_validation_line(r))
 
     # ---- sample from the trained model ----
     model.eval()

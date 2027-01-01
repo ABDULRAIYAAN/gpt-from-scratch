@@ -1,0 +1,57 @@
+Weight averages (train.py --ema) on the main recipe: rotary positions, warmup + cosine decay, AdamW weight decay 0.2 on the weight matrices
+2-core CPU, torch 2.16.0+cu132, both cores, seed 1337 (2027-01-01):
+python train.py --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500 --ema 0.99 0.995 0.998 0.999 --out checkpoints/ema/main
+
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+weight averages (EMA): decay 0.99 (about the last 100 steps) -> ema-0.99.pt, decay 0.995 (about the last 200 steps) -> ema-0.995.pt, decay 0.998 (about the last 500 steps) -> ema-0.998.pt, decay 0.999 (about the last 1,000 steps) -> ema-0.999.pt
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.2 on 803,072 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1493 | val loss 4.1514 | 0.1 min
+step   500 | train loss 1.8089 | val loss 1.9325 | 1.8 min | lr 9.85e-04 | grad norm 1.14
+step  1000 | train loss 1.6338 | val loss 1.8058 | 3.5 min | lr 9.27e-04 | grad norm 1.05
+step  1500 | train loss 1.5245 | val loss 1.7215 | 5.2 min | lr 8.31e-04 | grad norm 1.00
+step  2000 | train loss 1.4793 | val loss 1.6680 | 6.8 min | lr 7.06e-04 | grad norm 0.98
+step  2500 | train loss 1.4502 | val loss 1.6406 | 8.5 min | lr 5.65e-04 | grad norm 0.98
+step  3000 | train loss 1.3986 | val loss 1.5988 | 10.2 min | lr 4.22e-04 | grad norm 1.00
+step  3500 | train loss 1.3692 | val loss 1.5815 | 11.9 min | lr 2.93e-04 | grad norm 1.02
+step  4000 | train loss 1.3518 | val loss 1.5646 | 13.6 min | lr 1.89e-04 | grad norm 1.05
+step  4500 | train loss 1.3354 | val loss 1.5629 | 15.3 min | lr 1.23e-04 | grad norm 1.08
+step  5000 | train loss 1.3350 | val loss 1.5401 | 17.0 min | lr 1.00e-04 | grad norm 1.12
+EMA 0.99: train loss 1.3299 | val loss 1.5364 (the same batches as step 5000)
+EMA 0.995: train loss 1.3302 | val loss 1.5370 (the same batches as step 5000)
+EMA 0.998: train loss 1.3352 | val loss 1.5411 (the same batches as step 5000)
+EMA 0.999: train loss 1.3487 | val loss 1.5513 (the same batches as step 5000)
+done in 17.3 min | best val loss 1.5401 (step 5000)
+checkpoint saved to checkpoints/ema/main/ckpt.pt | last step saved to checkpoints/ema/main/final.pt
+full validation split (111,540 chars): last step 5000 2.225 bits/char (loss 1.5420) | ckpt.pt is the same step
+EMA 0.99 (ema-0.99.pt): 2.219 bits/char (loss 1.5383) | EMA - last step -0.0054
+EMA 0.995 (ema-0.995.pt): 2.220 bits/char (loss 1.5387) | EMA - last step -0.0047
+EMA 0.998 (ema-0.998.pt): 2.225 bits/char (loss 1.5426) | EMA - last step +0.0008
+EMA 0.999 (ema-0.999.pt): 2.240 bits/char (loss 1.5525) | EMA - last step +0.0151
+
+Through the key/value cache (python evaluate.py --kv-cache ..., one thread each, the way the demo writes):
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ema/main/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5005 | 2.165 | **2.165** |
+| `checkpoints/ema/main/ema-0.99.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4966 | 2.159 | **2.159** |
+| `checkpoints/ema/main/ema-0.995.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4972 | 2.160 | **2.160** |
+| `checkpoints/ema/main/ema-0.998.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5015 | 2.166 | **2.166** |
+
+ema-0.999.pt was not scored through the cache; with default windows it was already 0.015 worse than the last step.
+
+Summary, each average minus the last step of the same run (bits per character):
+
+| Decay | About the last N steps | Default windows | Through the cache |
+|---|---|---|---|
+| 0.99 | 100 | -0.0054 | -0.0056 |
+| 0.995 | 200 | -0.0047 | -0.0048 |
+| 0.998 | 500 | +0.0008 | +0.0014 |
+| 0.999 | 1,000 | +0.0151 | |
+
+This run's final.pt is not bit for bit the committed checkpoints/rope.pt (2.225 against 2.222 with default windows):
+the estimated losses start drifting apart by step 500 on this machine's CPU. --ema draws no random numbers
+(tests/test_ema.py checks that a run with it ends with exactly the same final.pt, ckpt.pt and sample as one without),
+so every number above is a comparison of weights on one and the same training trajectory.

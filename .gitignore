@@ -27,3 +27,4 @@ checkpoints/malay_bpe/
 checkpoints/rope/
 checkpoints/mqa/
 checkpoints/paired/
+checkpoints/ema/

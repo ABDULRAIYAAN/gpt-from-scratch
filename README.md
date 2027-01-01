@@ -187,6 +187,19 @@ With three fresh seeds each, both schedules have a standard deviation of 0.009-0
 
 The pick costs about 0.011 bits per character when it goes wrong, about one seed-to-seed standard deviation. Seeds 2 and 3 already picked step 5,000 for both schedules, so scoring the last step for seeds 1-3 gives a mean of 2.307 (std 0.008) for the constant rate and 2.269 (std 0.005) for warmup + cosine: the schedule gain is 0.038 bits (1.6%), and the spread between seeds is smaller once the pick is taken out. Seed 1337 was rerun on the current PyTorch version, so it differs slightly from the earlier tables. The logs are in [`results/pick_final.txt`](results/pick_final.txt). `train.py` now prints this comparison itself at the end of every run; rerunning seed 1 of both schedules gave exactly the numbers above ([`results/full_eval.txt`](results/full_eval.txt)).
 
+### Averaging the weights (EMA)
+
+`train.py --ema DECAY ...` keeps an exponential moving average of the weights alongside training and saves it as `ema-DECAY.pt`. The average draws no random numbers, so one run gives `final.pt` and every average from exactly the same training trajectory, a comparison with no seed noise in it. On the main recipe (seed 1337), each average minus the last step:
+
+| Decay | Averages about the last | Default windows | Through the cache |
+|---|---|---|---|
+| 0.99 | 100 steps | -0.005 | -0.006 (2.159 against 2.165) |
+| 0.995 | 200 steps | -0.005 | -0.005 |
+| 0.998 | 500 steps | +0.001 | +0.001 |
+| 0.999 | 1,000 steps | +0.015 | |
+
+A short average helps a little, and a long one hurts: with cosine decay the learning rate is still about twice its final value 1,000 steps before the end (1.9e-4 against 1.0e-4), and the model was clearly worse then (estimated val loss 1.565 at step 4,000 against 1.540 at 5,000), so a long memory drags those weights back in. This is one trajectory, so whether the 0.005 holds on other seeds isn't measured yet. The training log and all the scores are in [`results/ema_eval.txt`](results/ema_eval.txt).
+
 ### How much of the context window it uses
 
 `evaluate.py --by-context` splits the full-split score by how many characters each prediction could see. Scored with back-to-back 64-character windows (the default, the same conditions as training), every context length from 1 to 64 gets the same number of targets, so the learned-position checkpoint's 2.327 bits per character breaks down as:
@@ -452,6 +465,7 @@ python train.py --config small --weight-decay 0.1 --decay-all           # decay 
 python train.py --config small --pos-emb rope --out checkpoints/rope    # rotary position embeddings instead of a position table
 python train.py --config small --pos-emb rope --n-kv-head 1 --out checkpoints/mqa   # one key/value head shared by all 4 query heads
 python train.py --config small --pos-emb rope --n-kv-head 2 --paired-init   # start from the same weights and batches as a --paired-init baseline
+python train.py --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --ema 0.99 0.999   # also save moving averages of the weights (ema-0.99.pt, ema-0.999.pt)
 python sample.py --tokens 1000 --top-k 20 --num-samples 3
 python sample.py --tokens 1000 --top-p 0.9                          # nucleus sampling: drop the unlikely tail at each step
 python sample.py --tokens 5000 --kv-cache                             # key/value cache: 2-9x faster sampling on CPU
@@ -609,6 +623,7 @@ characters -> token embedding + position embedding   (the main model, trained wi
 | `per_target_nll`, `token_char_counts`, `loss_by_char_context` | `evaluate.py` | Keeps each target's -log p and token context, turns token context into characters with a running total of the characters each token adds, and buckets by characters, so character and BPE models line up |
 | `train_seed`, `spread` | `seeds.py` | Trains the same settings once per seed and reports the mean, sample standard deviation and range of bits per character, so a difference between two recipes can be checked against run-to-run noise (scored in windows, or through the key/value cache with `--kv-cache`) |
 | `train_seeds`, `threads_per_job` | `seeds.py` | Runs up to `--jobs` seeds at once as separate `train.py` processes, splitting the CPU cores between them and tagging each line of output with its seed, so a two-seed sweep on a 2-core CPU takes the time of one run on one core instead of two runs on two |
+| `ema_beta`, `update_ema`, `ema_validation` | `train.py` | Exponential moving averages of the weights (`--ema DECAY ...`): after every AdamW step each averaged copy of the model moves towards the new weights by (1 - beta), with beta = d(1 - d^(n-1)) / (1 - d^n) at step n, which is the bias-corrected average of every step so far, each older step weighted d times less. At the end each average is saved as `ema-DECAY.pt`, estimated on the same batches as the last step and scored on the full validation split. It is arithmetic only, so the run itself, `final.pt` and the sample don't change |
 | `full_validation` | `train.py` | After the last step, scores `final.pt` and `ckpt.pt` on every token of the validation split with `evaluate_text`, prints both and their difference, and saves the score in each checkpoint, so every training log ends with an exact number instead of a 50-batch estimate |
 | `against` | `seeds.py` | Pairs each run of one recipe with the run of another recipe trained with the same seed (`--baseline`) and reports the difference per seed, its mean, spread and standard error, and how many seeds it was better on, so "is the new recipe better?" gets one number with its uncertainty instead of two means to eyeball |
 | `save_checkpoint`, `compare` | `train.py`, `seeds.py` | Training keeps both the step with the best estimated validation loss (`ckpt.pt`) and the last step (`final.pt`); `compare` scores the two on the full validation split and reports the difference per run, so a noisy pick can be seen instead of hidden in the results |
@@ -656,7 +671,7 @@ gpt-from-scratch/
 ├── data.py               dataset download, batching, device selection
 ├── prepare_malay.py      builds a Malay training text from Malay Wikipedia
 ├── bigram.py             bigram baseline, trained and counted, scored on the full validation split
-├── train.py              training loop, learning-rate schedule, weight-decay groups, evaluation, checkpointing, resuming, full-split score at the end
+├── train.py              training loop, learning-rate schedule, weight-decay groups, weight averages (EMA), evaluation, checkpointing, resuming, full-split score at the end
 ├── sample.py             text generation from a checkpoint (temperature, top-k, top-p, optional key/value cache)
 ├── evaluate.py           bits per character on the full validation split, overall, by context length, by kind of character (and both crossed), by kind of newline and line length, by syllables per line, by line of speech for verse and prose, with the speaker's name swapped, through a shorter window or through the key/value cache
 ├── seeds.py              trains one recipe with several seeds, reports the spread, compares recipes seed by seed
@@ -678,7 +693,7 @@ gpt-from-scratch/
 ├── checkpoints/
 │   ├── rope.pt           trained small model with rotary positions, warmup + cosine decay and weight decay 0.2, the default everywhere
 │   └── ckpt.pt           the learned-position model it replaced, the baseline for the comparisons
-│                         (training also writes final.pt, the last step, and resume.pt while it runs; both stay out of git)
+│                         (training also writes final.pt, the last step, ema-DECAY.pt with --ema, and resume.pt while it runs; they stay out of git)
 ├── results/              training logs and a full sample
 ├── assets/               screenshots
 ├── train_colab.ipynb     GPU training on Google Colab
@@ -728,6 +743,9 @@ gpt-from-scratch/
   - [x] Add a third seed to check why 2 key/value heads did worse than 1 (it was the seeds: on seed 2 the 2-head model beat the baseline by 0.017, and over 3 seeds its seed-to-seed std is 0.024, about ten times the baseline's)
   - [x] Start grouped runs from the same weights and batches as the baseline (`train.py --paired-init`; over seeds 1337 and 1, 2 key/value heads land within 0.008 of the baseline on both, -0.002 on average through the cache, instead of +0.017 and +0.022)
   - [x] Repeat the paired check for multi-query attention (1 key/value head: +0.013 and -0.002 through the cache, so pairing didn't tighten the two-seed difference; over all five multi-query pairs it costs 0.008 bits per character, se 0.003)
+- [ ] Exponential moving average of the weights
+  - [x] `train.py --ema DECAY ...`, saved as `ema-DECAY.pt` without changing the run (on the main recipe, seed 1337: decay 0.99 is 0.006 bits per character better than the last step through the cache, 0.999 is 0.015 worse)
+  - [ ] Repeat on seeds 1 and 2, and decide whether the 0.99 average should become the main checkpoint
 - [x] Seed-to-seed spread of the `small` config (`seeds.py`; std of 0.009-0.010 bits per character over 3 seeds, schedule gain 2.0% averaged over 4)
   - [x] Train several seeds at once (`seeds.py --jobs 2`, one thread each: a pair of seeds in 16.6 minutes instead of about 23 one after the other)
 - [x] Keep the last step as well as the best-estimated one (`final.pt`, `seeds.py --pick both`; the last step was 0.011 bits per character better in all 4 runs where they differed)

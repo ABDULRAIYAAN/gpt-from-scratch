@@ -1,5 +1,17 @@
 # Devlog
 
+## 2027-01-01: Moving averages of the weights (`train.py --ema`)
+
+**Why.** Yesterday I noted that averaging the last part of a run might cut some of the noise that training adds on top of the seed. The standard way to do that is an exponential moving average of the weights, so I built it.
+
+**What I did.** `train.py --ema 0.99 0.999` keeps one averaged copy of the model per decay. After every AdamW step, `update_ema` moves each copy towards the new weights. The update is the bias-corrected average, the same trick Adam uses: at step n the average keeps `beta = d(1 - d^(n-1)) / (1 - d^n)` of itself. So after one step it is exactly that step's weights, and it never holds any of the random starting weights. At the end each copy is saved as `ema-DECAY.pt`. Its loss is estimated on the very same batches as the last step, with the random state put back afterwards, and it is scored on the full validation split. `resume.pt` carries the averages, and resuming with different decays is refused. The average is plain arithmetic, so a run with `--ema` ends with the same `final.pt`, `ckpt.pt` and sample as one without.
+
+**The numbers.** I trained the main recipe with decays 0.99, 0.995, 0.998 and 0.999 on seed 1337 (17.3 minutes). Compared with the last step of the same run, decay 0.99 scored 2.219 against 2.225 bits per character with default windows (-0.005), and 2.159 against 2.165 through the cache (-0.006). 0.995 was about the same (-0.005), 0.998 was no better (+0.001), and 0.999 was 0.015 worse. My reading is that with cosine decay the last step has mostly settled already, so a short average just smooths the last hundred or so noisy steps. A 1,000-step average reaches back to weights from when the learning rate was about twice as high and the model was clearly worse. This machine's CPU drifted from the committed `rope.pt` run after step 500 (2.225 against 2.222 for the last step), so I compared the averages only with this run's own `final.pt`. Everything is in `results/ema_eval.txt`.
+
+**Tests.** New `tests/test_ema.py` (15 tests): the running update equals the bias-corrected weighted average computed directly; after one step the average is that step; a tied matrix is averaged once and stays tied; a run with `--ema` has the same checkpoints and sample as one without; the saved score is `evaluate.py`'s number; a resumed run ends with the same averages; and bad decays are refused before training.
+
+**Next.** The gain is one trajectory's. Run seeds 1 and 2 with `--ema 0.99` before deciding whether the average should become the main checkpoint.
+
 ## 2027-01-01: Validate CLI arguments in sample.py
 
 **Why.** `sample.py` accepted command-line arguments directly into generation without checking bounds. Passing a negative token count, negative temperature, zero sample count, invalid top-p, or a missing checkpoint path would either crash deep inside PyTorch execution or fail silently.
