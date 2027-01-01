@@ -10,6 +10,7 @@ Usage:
     python app.py                                    # committed rotary-position character model
     python app.py --ckpt checkpoints/ckpt.pt         # the learned-position model it replaced
     python app.py --ckpt checkpoints/bpe/ckpt.pt     # a BPE model
+    python app.py --port 8080                        # custom server port
     GPT_CKPT=checkpoints/bpe/ckpt.pt python app.py   # the same, e.g. on a Space
     # then open http://127.0.0.1:7860
 """
@@ -114,11 +115,24 @@ def build_demo(model: GPT, tok):
     return demo
 
 
-def main():
+def parse_args(args=None):
     p = argparse.ArgumentParser(description="Serve a trained GPT in a Gradio page.")
-    p.add_argument("--ckpt", default=os.environ.get("GPT_CKPT", DEFAULT_CKPT))
-    args = p.parse_args()
-    build_demo(*load(args.ckpt)).launch()
+    p.add_argument("--ckpt", default=os.environ.get("GPT_CKPT", DEFAULT_CKPT),
+                   help="checkpoint file to load (default: %(default)s)")
+    default_port = int(os.environ["PORT"]) if os.environ.get("PORT", "").isdigit() else 7860
+    p.add_argument("--port", type=int, default=default_port,
+                   help="server port to bind (default: %(default)s)")
+    opts = p.parse_args(args)
+    if not os.path.isfile(opts.ckpt):
+        p.error(f"checkpoint file not found: {opts.ckpt}")
+    if not (1 <= opts.port <= 65535):
+        p.error(f"port must be between 1 and 65535, got {opts.port}")
+    return opts
+
+
+def main():
+    args = parse_args()
+    build_demo(*load(args.ckpt)).launch(server_port=args.port)
 
 
 if __name__ == "__main__":

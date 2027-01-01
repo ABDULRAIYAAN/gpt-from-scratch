@@ -1,5 +1,13 @@
 # Devlog
 
+## 2027-01-02: CLI argument validation in app.py
+
+Earlier, running `python app.py` with a typo in the checkpoint path or an invalid port would start up and fail later with an unhandled exception or during server binding. Moving argument parsing into a dedicated `parse_args` function lets us catch these errors immediately before loading any weights.
+
+The parser now verifies that the target checkpoint exists on disk as a file. It also introduces a `--port` flag (defaulting to 7860 or the `PORT` environment variable) and validates that the requested port falls within the standard range of 1 to 65535.
+
+I added unit tests in `tests/test_app.py` covering default values, environment variable overrides, valid custom arguments, missing checkpoint paths, and out-of-range port numbers. All tests run without requiring Gradio installed.
+
 ## 2027-01-01: Moving averages of the weights (`train.py --ema`)
 
 **Why.** Yesterday I noted that averaging the last part of a run might cut some of the noise that training adds on top of the seed. The standard way to do that is an exponential moving average of the weights, so I built it.

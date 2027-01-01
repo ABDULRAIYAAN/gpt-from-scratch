@@ -102,3 +102,44 @@ def test_describe(committed):
     text = app.describe(model, tok)
     assert "one token at a time" in text and "300 byte-pair encoding tokens" in text
     assert "character at a time" not in text
+
+
+def test_parse_args_defaults(monkeypatch):
+    monkeypatch.delenv("GPT_CKPT", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    opts = app.parse_args([])
+    assert opts.ckpt == app.DEFAULT_CKPT
+    assert opts.port == 7860
+
+
+def test_parse_args_custom(tmp_path):
+    dummy = tmp_path / "model.pt"
+    dummy.write_text("dummy")
+    opts = app.parse_args(["--ckpt", str(dummy), "--port", "8000"])
+    assert opts.ckpt == str(dummy)
+    assert opts.port == 8000
+
+
+def test_parse_args_env_checkpoint(tmp_path, monkeypatch):
+    dummy = tmp_path / "env_model.pt"
+    dummy.write_text("dummy")
+    monkeypatch.setenv("GPT_CKPT", str(dummy))
+    opts = app.parse_args([])
+    assert opts.ckpt == str(dummy)
+
+
+def test_parse_args_missing_checkpoint(capsys):
+    with pytest.raises(SystemExit):
+        app.parse_args(["--ckpt", "nonexistent_checkpoint.pt"])
+    err = capsys.readouterr().err
+    assert "checkpoint file not found" in err
+
+
+@pytest.mark.parametrize("bad_port", ["0", "65536", "-5"])
+def test_parse_args_invalid_port(tmp_path, capsys, bad_port):
+    dummy = tmp_path / "model.pt"
+    dummy.write_text("dummy")
+    with pytest.raises(SystemExit):
+        app.parse_args(["--ckpt", str(dummy), "--port", bad_port])
+    err = capsys.readouterr().err
+    assert "port must be between 1 and 65535" in err
