@@ -1,0 +1,159 @@
+Weight averages (train.py --ema) on seeds 1 and 2 of the main recipe: rotary positions, warmup + cosine decay,
+AdamW weight decay 0.2 on the weight matrices. Seed 1337 is in results/ema_eval.txt.
+2-core CPU, torch 2.16.0+cu132, the two seeds side by side with one thread each (31.6 and 31.0 minutes) (2027-01-02):
+python seeds.py --jobs 2 --seeds 1 2 --out checkpoints/ema/seeds -- --config small --pos-emb rope --lr-schedule cosine --weight-decay 0.2 --max-iters 5000 --eval-interval 500 --ema 0.99 0.995
+
+Only 0.99 and 0.995 were kept this time: on seed 1337, 0.998 was no better than the last step and 0.999 was 0.015 worse.
+
+scoring 2 run(s) on the validation split (111,540 characters)
+
+| Checkpoint | Seed | Step | Loss/token | Bits/char |
+|---|---|---|---|---|
+| `checkpoints/ema/seeds/seed1/final.pt` | 1 | 5000 | 1.5431 | 2.226 |
+| `checkpoints/ema/seeds/seed2/final.pt` | 2 | 5000 | 1.5384 | 2.219 |
+
+bits/char over 2 runs: mean 2.223 | std 0.005 | range 2.219 - 2.226 (0.007)
+loss/token over 2 runs: mean 1.5408 | std 0.0033 | range 1.5384 - 1.5431 (0.0047)
+
+The averages on the same split, as train.py printed them at the end of each run:
+[seed 1] EMA 0.99 (ema-0.99.pt): 2.218 bits/char (loss 1.5373) | EMA - last step -0.0084
+[seed 1] EMA 0.995 (ema-0.995.pt): 2.218 bits/char (loss 1.5374) | EMA - last step -0.0082
+[seed 2] EMA 0.99 (ema-0.99.pt): 2.216 bits/char (loss 1.5357) | EMA - last step -0.0039
+[seed 2] EMA 0.995 (ema-0.995.pt): 2.215 bits/char (loss 1.5356) | EMA - last step -0.0040
+
+The last steps score the same as the earlier seed 1 and seed 2 runs of this recipe (results/rope_wd02_eval.txt):
+seed 1 has loss 1.5006 through the cache in both, and seed 2 has 2.219 bits per character with default windows and
+2.160 through the cache in both.
+
+Through the key/value cache (one process per seed, OMP_NUM_THREADS=1, 24 and 19 minutes for three checkpoints):
+OMP_NUM_THREADS=1 python evaluate.py --kv-cache checkpoints/ema/seeds/seedN/final.pt checkpoints/ema/seeds/seedN/ema-0.99.pt checkpoints/ema/seeds/seedN/ema-0.995.pt
+
+| Checkpoint | Tokenizer | Vocab | Parameters | Val tokens | Chars/token | Context (chars) | Loss/token | Bits/token | Bits/char |
+|---|---|---|---|---|---|---|---|---|---|
+| `checkpoints/ema/seeds/seed1/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.5006 | 2.165 | **2.165** |
+| `checkpoints/ema/seeds/seed1/ema-0.99.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4946 | 2.156 | **2.156** |
+| `checkpoints/ema/seeds/seed1/ema-0.995.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4949 | 2.157 | **2.157** |
+| `checkpoints/ema/seeds/seed2/final.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4973 | 2.160 | **2.160** |
+| `checkpoints/ema/seeds/seed2/ema-0.99.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4950 | 2.157 | **2.157** |
+| `checkpoints/ema/seeds/seed2/ema-0.995.pt` | char | 65 | 808,513 | 111,539 | 1.00 | 64 | 1.4952 | 2.157 | **2.157** |
+
+Each average minus the last step of the same run, bits per character (seed 1337 from results/ema_eval.txt):
+
+| Decay | Scored | Seed 1337 | Seed 1 | Seed 2 | Mean | Std | Standard error |
+|---|---|---|---|---|---|---|---|
+| 0.99 | default windows | -0.0054 | -0.0084 | -0.0039 | -0.0059 | 0.0023 | 0.0013 |
+| 0.99 | through the cache | -0.0056 | -0.0087 | -0.0033 | -0.0059 | 0.0027 | 0.0015 |
+| 0.995 | default windows | -0.0047 | -0.0082 | -0.0040 | -0.0056 | 0.0023 | 0.0013 |
+| 0.995 | through the cache | -0.0048 | -0.0082 | -0.0030 | -0.0054 | 0.0026 | 0.0015 |
+
+Decay 0.99 is better than the last step on all 3 seeds, both ways of scoring, by 0.003-0.009 bits per character
+(about 4 standard errors from zero), and ahead of 0.995 on all 3 by 0.0003-0.0008 through the cache.
+Decision: the 0.99 average should become the main checkpoint. It costs one extra copy of the weights during training and
+draws no random numbers, so the run itself is unchanged.
+
+--- training log, seed 1 (checkpoints/ema/seeds/seed1/train_log.txt)
+Downloading Tiny Shakespeare to /home/claude/gpt-from-scratch/data/input.txt ...
+no checkpoints/ema/seeds/seed1/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+weight averages (EMA): decay 0.99 (about the last 100 steps) -> ema-0.99.pt, decay 0.995 (about the last 200 steps) -> ema-0.995.pt
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.2 on 803,072 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.1406 | val loss 4.1448 | 0.1 min
+step   500 | train loss 1.7927 | val loss 1.9186 | 3.0 min | lr 9.85e-04 | grad norm 1.09
+step  1000 | train loss 1.6174 | val loss 1.7683 | 6.2 min | lr 9.27e-04 | grad norm 1.00
+step  1500 | train loss 1.5427 | val loss 1.7152 | 9.3 min | lr 8.31e-04 | grad norm 0.96
+step  2000 | train loss 1.4814 | val loss 1.6692 | 12.2 min | lr 7.06e-04 | grad norm 0.94
+step  2500 | train loss 1.4399 | val loss 1.6499 | 14.6 min | lr 5.65e-04 | grad norm 0.94
+step  3000 | train loss 1.4151 | val loss 1.6023 | 18.5 min | lr 4.22e-04 | grad norm 0.96
+step  3500 | train loss 1.3828 | val loss 1.5959 | 22.7 min | lr 2.93e-04 | grad norm 0.99
+step  4000 | train loss 1.3525 | val loss 1.5515 | 25.4 min | lr 1.89e-04 | grad norm 1.01
+step  4500 | train loss 1.3400 | val loss 1.5543 | 28.1 min | lr 1.23e-04 | grad norm 1.04
+step  5000 | train loss 1.3277 | val loss 1.5429 | 31.4 min | lr 1.00e-04 | grad norm 1.08
+EMA 0.99: train loss 1.3234 | val loss 1.5374 (the same batches as step 5000)
+EMA 0.995: train loss 1.3238 | val loss 1.5375 (the same batches as step 5000)
+
+done in 31.6 min | best val loss 1.5429 (step 5000)
+checkpoint saved to checkpoints/ema/seeds/seed1/ckpt.pt | last step saved to checkpoints/ema/seeds/seed1/final.pt
+full validation split (111,540 chars): last step 5000 2.226 bits/char (loss 1.5431) | ckpt.pt is the same step
+EMA 0.99 (ema-0.99.pt): 2.218 bits/char (loss 1.5373) | EMA - last step -0.0084
+EMA 0.995 (ema-0.995.pt): 2.218 bits/char (loss 1.5374) | EMA - last step -0.0082
+
+--- sample ---
+
+And marry of my oath, and I'll go your house,
+And that I prove this beggarden hand in bosom, and he be
+Bidto the firmer well. Answer with awave more
+Gaunts the city to love your unknown thee.
+Poist or before, Romeo's bonemy hath murderly,
+Believe me did: brief, such be where you thinks
+the ahest betwick youing despair'd
+By an this young yearred, but gaze entertain as
+your king, sir, I close proback'd the report.
+You speak stomber young somethings this fellowers was
+Go Margaret perfound; when I base thou hast,
+Thus then each but one from BolingBress'ELLA:
+As no ladies
+Thou liest be waters and
+
+--- training log, seed 2 (checkpoints/ema/seeds/seed2/train_log.txt)
+Downloading Tiny Shakespeare to /home/claude/gpt-from-scratch/data/input.txt ...
+no checkpoints/ema/seeds/seed2/resume.pt to resume from, starting from step 0
+dataset: 1,115,394 chars -> 1,115,394 tokens (1.00 chars/token) | vocab size: 65 | tokenizer: char | device: cpu
+model: 0.81M parameters | config: small | rotary position embeddings
+weight averages (EMA): decay 0.99 (about the last 100 steps) -> ema-0.99.pt, decay 0.995 (about the last 200 steps) -> ema-0.995.pt
+random-guess loss would be ln(65) = 4.1744
+weight decay: 0.2 on 803,072 weight-matrix parameters, none on 5,441 bias and LayerNorm parameters
+lr schedule: cosine (peak 0.001, 100 warmup steps, final 0.0001) | grad clip: off
+step     0 | train loss 4.2028 | val loss 4.2004 | 0.1 min
+step   500 | train loss 1.7992 | val loss 1.9077 | 3.6 min | lr 9.85e-04 | grad norm 1.08
+step  1000 | train loss 1.6180 | val loss 1.7946 | 7.1 min | lr 9.27e-04 | grad norm 0.99
+step  1500 | train loss 1.5454 | val loss 1.7070 | 10.4 min | lr 8.31e-04 | grad norm 0.95
+step  2000 | train loss 1.4771 | val loss 1.6612 | 13.0 min | lr 7.06e-04 | grad norm 0.93
+step  2500 | train loss 1.4414 | val loss 1.6300 | 15.8 min | lr 5.65e-04 | grad norm 0.94
+step  3000 | train loss 1.4016 | val loss 1.6172 | 19.3 min | lr 4.22e-04 | grad norm 0.95
+step  3500 | train loss 1.3781 | val loss 1.5756 | 23.1 min | lr 2.93e-04 | grad norm 0.98
+step  4000 | train loss 1.3537 | val loss 1.5525 | 25.5 min | lr 1.89e-04 | grad norm 1.01
+step  4500 | train loss 1.3239 | val loss 1.5443 | 27.8 min | lr 1.23e-04 | grad norm 1.03
+step  5000 | train loss 1.3348 | val loss 1.5455 | 30.7 min | lr 1.00e-04 | grad norm 1.06
+EMA 0.99: train loss 1.3294 | val loss 1.5429 (the same batches as step 5000)
+EMA 0.995: train loss 1.3297 | val loss 1.5431 (the same batches as step 5000)
+
+done in 31.0 min | best val loss 1.5443 (step 4500)
+checkpoint saved to checkpoints/ema/seeds/seed2/ckpt.pt | last step saved to checkpoints/ema/seeds/seed2/final.pt
+full validation split (111,540 chars): last step 5000 2.219 bits/char (loss 1.5384) | picked step 4500 2.231 bits/char (loss 1.5462) | last - picked -0.011
+EMA 0.99 (ema-0.99.pt): 2.216 bits/char (loss 1.5357) | EMA - last step -0.0039
+EMA 0.995 (ema-0.995.pt): 2.215 bits/char (loss 1.5356) | EMA - last step -0.0040
+
+--- sample ---
+
+They are find of his eye, when this name were less
+paunt-loves are excelia.
+
+MENENIUS:
+I would not speak peace, know their daughter of me.
+
+NORFOLK:
+I did come as welcome: so thou hear me do away.
+
+QUEEN ELIZABETH:
+No, I, and nature will dischoer our treason:
+If the cloThes?
+
+Nurse:
+
+MENENIUS:
+Not cause out on your stillinger,
+You, amen, home, if Befar no more achoriety.
+If he shall by deep it.
+
+ROMEO:
+Yes, my lord,
+I have let me sovereign love untair
+Joriol, one grow my steeling father.'
+
+MERCUTIO:
+What o dost would drie I thereto that,
+Is no bousely strength shows and heart:
+Why, Warwick ag

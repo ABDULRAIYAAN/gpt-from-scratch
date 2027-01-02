@@ -198,7 +198,18 @@ The pick costs about 0.011 bits per character when it goes wrong, about one seed
 | 0.998 | 500 steps | +0.001 | +0.001 |
 | 0.999 | 1,000 steps | +0.015 | |
 
-A short average helps a little, and a long one hurts: with cosine decay the learning rate is still about twice its final value 1,000 steps before the end (1.9e-4 against 1.0e-4), and the model was clearly worse then (estimated val loss 1.565 at step 4,000 against 1.540 at 5,000), so a long memory drags those weights back in. This is one trajectory, so whether the 0.005 holds on other seeds isn't measured yet. The training log and all the scores are in [`results/ema_eval.txt`](results/ema_eval.txt).
+A short average helps a little, and a long one hurts: with cosine decay the learning rate is still about twice its final value 1,000 steps before the end (1.9e-4 against 1.0e-4), and the model was clearly worse then (estimated val loss 1.565 at step 4,000 against 1.540 at 5,000), so a long memory drags those weights back in. The training log and all the scores are in [`results/ema_eval.txt`](results/ema_eval.txt).
+
+To see whether the small gain holds beyond one trajectory, I trained seeds 1 and 2 of the same recipe with `--ema 0.99 0.995` (side by side, one thread each). Their last steps score the same as the earlier seed 1 and 2 runs of this recipe, so the averages are compared with the same models as before. Each average minus the last step of its own run, in bits per character:
+
+| Decay | Scored | Seed 1337 | Seed 1 | Seed 2 | Mean | Standard error |
+|---|---|---|---|---|---|---|
+| 0.99 | default windows | -0.005 | -0.008 | -0.004 | **-0.006** | 0.001 |
+| 0.99 | through the cache | -0.006 | -0.009 | -0.003 | **-0.006** | 0.002 |
+| 0.995 | default windows | -0.005 | -0.008 | -0.004 | -0.006 | 0.001 |
+| 0.995 | through the cache | -0.005 | -0.008 | -0.003 | -0.005 | 0.002 |
+
+Decay 0.99 beats the last step on all three seeds, both ways of scoring, by about 4 standard errors, and it is a hair ahead of 0.995 on every seed (0.0003-0.0008 through the cache). Through the cache the three averages score 2.159, 2.156 and 2.157 bits per character, against 2.165, 2.165 and 2.160 for the last steps. It is small, about half of what weight decay 0.2 gained over no decay (0.013), but it is free: one extra copy of the weights, no random numbers, and the run is otherwise unchanged. So the 0.99 average should become the main checkpoint. Both new runs, with the scores, are in [`results/ema_seeds_eval.txt`](results/ema_seeds_eval.txt).
 
 ### How much of the context window it uses
 
@@ -745,7 +756,8 @@ gpt-from-scratch/
   - [x] Repeat the paired check for multi-query attention (1 key/value head: +0.013 and -0.002 through the cache, so pairing didn't tighten the two-seed difference; over all five multi-query pairs it costs 0.008 bits per character, se 0.003)
 - [ ] Exponential moving average of the weights
   - [x] `train.py --ema DECAY ...`, saved as `ema-DECAY.pt` without changing the run (on the main recipe, seed 1337: decay 0.99 is 0.006 bits per character better than the last step through the cache, 0.999 is 0.015 worse)
-  - [ ] Repeat on seeds 1 and 2, and decide whether the 0.99 average should become the main checkpoint
+  - [x] Repeat on seeds 1 and 2, and decide whether the 0.99 average should become the main checkpoint (yes: better than the last step on all 3 seeds, by 0.006 bits per character on average through the cache, standard error 0.002)
+  - [ ] Retrain `checkpoints/rope.pt` with `--ema 0.99`, commit the average as the main checkpoint and rebuild the demo from it
 - [x] Seed-to-seed spread of the `small` config (`seeds.py`; std of 0.009-0.010 bits per character over 3 seeds, schedule gain 2.0% averaged over 4)
   - [x] Train several seeds at once (`seeds.py --jobs 2`, one thread each: a pair of seeds in 16.6 minutes instead of about 23 one after the other)
 - [x] Keep the last step as well as the best-estimated one (`final.pt`, `seeds.py --pick both`; the last step was 0.011 bits per character better in all 4 runs where they differed)

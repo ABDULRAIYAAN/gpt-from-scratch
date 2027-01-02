@@ -1,5 +1,25 @@
 # Devlog
 
+## 2027-01-02: Weight averages on two more seeds
+
+**Why.** Yesterday decay 0.99 came out 0.006 bits per character better than the last step, but that was one training run. Before making the average the main checkpoint I wanted to know whether it holds on other seeds, so I ran the next roadmap step.
+
+**What I did.** I trained the main recipe (rotary, warmup + cosine, weight decay 0.2) on seeds 1 and 2 with `--ema 0.99 0.995`, side by side with one thread each (31.6 and 31.0 minutes, slower than last time on this machine). I dropped 0.998 and 0.999 since they didn't help on seed 1337. Then I scored `final.pt` and both averages of each run through the key/value cache, one process per seed. The last steps score the same as the earlier seed 1 and 2 runs of this recipe (seed 1's loss through the cache is 1.5006 in both, seed 2's 2.160 bits per character), so the averages are compared against models I already know.
+
+**The numbers.** Each average minus the last step of its own run:
+
+| Decay | Scored | Seed 1337 | Seed 1 | Seed 2 | Mean (se) |
+|---|---|---|---|---|---|
+| 0.99 | default windows | -0.0054 | -0.0084 | -0.0039 | -0.0059 (0.0013) |
+| 0.99 | through the cache | -0.0056 | -0.0087 | -0.0033 | -0.0059 (0.0015) |
+| 0.995 | through the cache | -0.0048 | -0.0082 | -0.0030 | -0.0054 (0.0015) |
+
+So 0.99 is better on every seed, both ways of scoring, about 4 standard errors from zero, and it edges out 0.995 on all three seeds by under a thousandth of a bit. Through the cache the averages land at 2.159, 2.156 and 2.157. The gain is small, about half of what weight decay 0.2 gave, but it costs nothing except a copy of the weights during training. My decision is yes: the 0.99 average should be the main checkpoint. Everything is in `results/ema_seeds_eval.txt`, and the README's EMA section has the three-seed table.
+
+**Tests.** No code changed today. The full suite still passes (589 tests).
+
+**Next.** Retrain `checkpoints/rope.pt` with `--ema 0.99`, commit `ema-0.99.pt` as the main checkpoint, and rebuild the browser demo from it.
+
 ## 2027-01-02: CLI argument validation in app.py
 
 Earlier, running `python app.py` with a typo in the checkpoint path or an invalid port would start up and fail later with an unhandled exception or during server binding. Moving argument parsing into a dedicated `parse_args` function lets us catch these errors immediately before loading any weights.
